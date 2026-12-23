@@ -1,5 +1,5 @@
-/// clot: the clap ecosystem for Blood's `std.cli`. A `@derive(cli.Command)` type keeps its
-/// parser, help and errors; clot adds env, `.env` and config-file fallbacks, rules `std.cli`
+/// clot: extras for Blood's `std.cli`, modelled on Rust's clap and its companion crates. A
+/// `@derive(cli.Command)` type keeps its parser, help and errors; clot adds env, `.env` and config-file fallbacks, rules `std.cli`
 /// can't state, help extras (a `help` subcommand, color, examples, terminal width), external
 /// subcommands, man pages and markdown docs.
 namespace clot

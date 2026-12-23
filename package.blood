@@ -1,5 +1,5 @@
-/// `clot`: the clap ecosystem for `std.cli`: env, `.env` and config-file fallbacks, rules,
-/// help extras, external subcommands, man pages and markdown for a `@derive(cli.Command)` type.
+/// `clot`: extras for `std.cli` programs: env, `.env` and config-file fallbacks, rules, help
+/// extras, external subcommands, man pages and markdown for a `@derive(cli.Command)` type.
 Package {
     name: "clot"
     src: "."

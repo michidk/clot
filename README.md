@@ -17,7 +17,7 @@
 
 <p align="center"><img src="docs/assets/terminal.webp" alt="Help for a clot program: every option lists its env variable, a --config option and an Examples section; an invalid DEPLOY_ALL value names the variable in the error" width="800"></p>
 
-clot extends [Blood](https://github.com/anomalyco/blood)'s `std.cli` the way the clap ecosystem extends clap. Your `@derive(cli.Command)` types stay as they are, and `std.cli` still parses, so help, usage, errors and completions read the same with or without clot. clot adds env, `.env` and config-file fallbacks, rules `std.cli` can't state, help extras, external subcommands, man pages and markdown. It targets Blood 0.0.19; Blood is pre-alpha and changes between releases.
+clot adds what [Blood](https://github.com/anomalyco/blood)'s command-line parser, `std.cli`, leaves out: values from env variables, `.env` and config files, rules `std.cli` can't express, a richer help page, external subcommands, man pages and markdown docs. If you know Rust's clap and its companion crates, most of it will feel familiar. Your `@derive(cli.Command)` types stay as they are, and `std.cli` still does the parsing, so help, usage, errors and completions look the same with or without clot. It targets Blood 0.0.19; Blood is pre-alpha and changes between releases.
 
 <p align="center"><img src="docs/assets/divider.svg" alt="" width="800"></p>
 

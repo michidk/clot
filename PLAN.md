@@ -1,6 +1,6 @@
 # clot: plan
 
-clot is to Blood's `std.cli` what the clap ecosystem is to clap. Target: [anomalyco/blood](https://github.com/anomalyco/blood) `v0.0.19`.
+clot adds what Blood's `std.cli` leaves out, modelled on Rust's clap and its companion crates. Target: [anomalyco/blood](https://github.com/anomalyco/blood) `v0.0.19`.
 `std.cli` stays the parser; clot adds what it lacks.
 
 ## Where it stands (2026-12-23)
