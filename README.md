@@ -136,7 +136,7 @@ test "env fills the zone" {
 
 ## How it works
 
-clot rebuilds the derived spec through `std.cli`'s public builders, adding env names, `--config` and `help` subcommands. It walks the command line once to find the chosen subcommands and the fields already given. Values from env, files and `DefaultIf` become ordinary `--name=value` words placed after the last subcommand word, so `std.cli` checks their types, refinements and conflicts as if typed. The line keeps every original word's bytes. The raw variables are hidden from `std.cli` (`std.sys.Env.Overlay`), so they're never read twice.
+clot rebuilds the derived spec through `std.cli`'s public builders, adding env names, `--config` and `help` subcommands. It walks the command line once to find the chosen subcommands and the fields already given. Values from env, files and `DefaultIf` become ordinary `--name=value` words placed after the last subcommand word, so `std.cli` checks their types, refinements and conflicts as if typed. The line keeps every original word's bytes. The raw variables are hidden from `std.cli` by a small `std.sys.Env` layer, so they're never read twice.
 
 ## Files
 

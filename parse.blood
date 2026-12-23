@@ -100,14 +100,14 @@ pub fn parse_traced<T: cli.Command>(config: clot.Config) -> (T, Vec<clot.Origin>
 
 /// `std.cli`'s match of the command line with the fallback `tokens` added after the last
 /// subcommand word and inferred subcommand names spelled out. Every env name clot handles is
-/// hidden from `std.cli`, which would otherwise read it unnormalized.
+/// hidden from `std.cli` (see [[Hidden]]), which would otherwise read it unnormalized.
 priv fn matched(b: clot.Spec, sc: Scan, raw: Vec<std.bytes.Bytes>, tokens: Vec<str>) -> cli.Matches
     needs { std.sys.Env } fails { cli.Usage } {
-    let patch: std.sys.EnvPatch = std.sys.EnvPatch.new()
+    let names: Vec<str> = []
     for a in b.spec.args {
-        if a.opts.env.len() > 0 { patch = patch.unset(a.opts.env) }
+        if a.opts.env.len() > 0 { names.push(a.opts.env.clone()) }
     }
-    provide { std.sys.Env.Overlay(patch) } {
+    provide { Hidden(names) } {
         if tokens.len() == 0 && sc.renamed.len() == 0 {
             cli.match_env_bytes(b.spec.clone())?
         } else {
@@ -154,6 +154,25 @@ priv fn bytes_of(s: str) -> std.bytes.Bytes {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
     out.push_str(s)
     out
+}
+
+/// The enclosing environment without the variables `names`. A fetched package may not wire
+/// `std.sys.Env.Overlay` (only the project may), so clot hides them with its own layer.
+priv layer Hidden(move names: Vec<str>): std.sys.Env needs { std.sys.Env } {
+    fn var(name: str) -> Option<str> {
+        if names.contains(name) { .None } else { std.sys.Env.var(name) }
+    }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        if names.contains(name) { .None } else { std.sys.Env.var_bytes(name) }
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> {
+        let out: Vec<std.sys.EnvEntryBytes> = []
+        for e in std.sys.Env.vars_bytes() {
+            if !names.contains(e.key.clone().into_str_lossy()) { out.push(e.clone()) }
+        }
+        out
+    }
+    ..
 }
 
 /// `words` as the command line, everything else from the enclosing environment.

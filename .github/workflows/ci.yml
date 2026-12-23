@@ -34,3 +34,13 @@ jobs:
         run: blood lint
       - name: Test
         run: blood test
+      - name: Check as a dependency
+        if: github.event_name == 'push'
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir consumer && cd consumer
+          printf 'Package {\n    name: "consumer"\n    grants: [Grant { via: ["clot", "config"], caps: [.Env, .Fs] }]\n}\n' > package.blood
+          printf 'namespace consumer\n\n@derive(cli.Command)\npub struct Cli {\n    zone: Option<str>,\n}\n\npub fn zone() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {\n    clot.parse<Cli>(clot.Config { env_prefix: .Some("APP") })?.zone\n}\n' > lib.blood
+          blood pkg add "github:${GITHUB_REPOSITORY}@${GITHUB_SHA}" --caps Env,Fs,Process,Stdio,Tty
+          blood pkg lock
+          blood check
