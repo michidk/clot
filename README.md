@@ -79,12 +79,12 @@ pub fn main() -> u8 {
 }
 ```
 
-```console
-$ DEPLOY_ZONE=us deploy status          # env
-$ deploy push                           # zone and push.force from deploy.toml
-$ deploy --config prod.toml push        # another config file
-$ deploy help push                      # deploy push --help, plus Examples:
-$ deploy sync                           # runs deploy-sync from PATH
+```sh
+DEPLOY_ZONE=us deploy status          # env
+deploy push                           # zone and push.force from deploy.toml
+deploy --config prod.toml push        # another config file
+deploy help push                      # deploy push --help, plus Examples:
+deploy sync                           # runs deploy-sync from PATH
 ```
 
 Every `clot.Config` field is optional. Fields are named `zone` on the root and `push.force` in a subcommand; a name that matches no field is refused when the program starts.
