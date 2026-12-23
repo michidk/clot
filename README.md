@@ -23,6 +23,14 @@ clot extends [Blood](https://github.com/anomalyco/blood)'s `std.cli` the way the
 
 ## Install
 
+clot reads `.env` and TOML files through Blood's `config` package, so first grant that package file and env access in your `package.blood` (or `workspace.blood`):
+
+```blood
+grants: [Grant { via: ["clot", "config"], caps: [.Env, .Fs] }]
+```
+
+Then add clot:
+
 ```sh
 blood pkg add github:michidk/clot@v0.1.0 --caps Env,Fs,Process,Stdio,Tty
 blood pkg lock
