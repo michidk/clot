@@ -32,7 +32,7 @@ grants: [Grant { via: ["clot", "config"], caps: [.Env, .Fs] }]
 Then add clot:
 
 ```sh
-blood pkg add github:michidk/clot@v0.1.0 --caps Env,Fs,Process,Stdio,Tty
+blood pkg add github:michidk/clot@v0.2.0 --caps Env,Fs,Process,Stdio,Tty
 blood pkg lock
 ```
 
