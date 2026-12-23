@@ -1,0 +1,65 @@
+namespace clot
+
+/// Pick an area.
+@derive(cli.Command)
+@cli.Command(name: "geo")
+pub struct Geo {
+    @cli.Command(help: "Where to run", complete: "eu us")
+    area: Option<str>,
+    @cli.Command(help: "Output directory", complete: "dirs")
+    out: Option<str>,
+    @cli.Command(hidden: true)
+    debug: bool,
+    @cli.Command(positional: true, complete: "none")
+    name: Option<str>,
+}
+
+/// What TAB offers on `words`, the last one being completed.
+priv fn tab<T: cli.Command>(words: Vec<str>) -> str {
+    let cfg: clot.Config = clot.Config {}
+    answer(cfg, clot.spec<T>(cfg), words, words.len() - 1)
+}
+
+test "completes subcommands, options and their values" {
+    assert tab<Deploy>(["deploy", ""]) == "none\npush\tPush a build\nstatus\tShow status\nhelp\tPrint this message or the help of the given subcommand(s)\n"
+    assert tab<Deploy>(["deploy", "st"]) == "none\nstatus\tShow status\n"
+    assert tab<Deploy>(["deploy", "--zo"]) == "none\n--zone\tTarget zone\n"
+    assert tab<Deploy>(["deploy", "--zone", ""]) == "files\n"
+    assert tab<Deploy>(["deploy", "push", "--f"]) == "none\n--force\tForce it\n"
+    assert tab<Deploy>(["deploy", "push", ""]) == "files\n"
+    assert tab<Deploy>(["deploy", "help", ""]) == "none\npush\tPush a build\nstatus\tShow status\nhelp\tPrint this message or the help of the given subcommand(s)\n"
+    assert tab<Deploy>(["deploy", "--", "-"]) == "none\n"
+}
+
+test "offers hinted values, in every spelling" {
+    assert tab<Geo>(["geo", "--area", ""]) == "none\neu\nus\n"
+    assert tab<Geo>(["geo", "--area=e"]) == "none\n--area=eu\n"
+    assert tab<Geo>(["geo", "--area", "=", "u"]) == "none\nus\n"
+    assert tab<Geo>(["geo", "--area", "="]) == "none\neu\nus\n"
+    assert tab<Geo>(["geo", "--out", ""]) == "dirs\n"
+    assert tab<Geo>(["geo", ""]) == "none\n"
+}
+
+test "leaves hidden options out and offers help and version" {
+    let r: str = tab<Geo>(["geo", "--"])
+    assert (try r.find("--debug")).ok() is .None
+    assert (try r.find("--help\tPrint help")).ok() is .Some(_)
+    assert (try tab<Deploy>(["deploy", "--v"]).find("--version")).ok() is .Some(_)
+    assert (try tab<Deploy>(["deploy", "push", "--v"]).find("--version")).ok() is .None
+}
+
+test "registration scripts" {
+    assert shim("tcsh", "geo") is .None
+    let bash: str = shim("bash", "my-tool") ?? ""
+    assert (try bash.find("complete -F _clot_my_tool my-tool\n")).ok() is .Some(_)
+    assert (try bash.find("\"$${COMP_WORDS[0]}\"")).ok() is .Some(_)
+    for shell in ["zsh", "fish", "elvish", "powershell", "nu"] {
+        assert (try (shim(shell, "geo") ?? "").find("_CLOT_COMPLETE_INDEX")).ok() is .Some(_)
+    }
+}
+
+test "does nothing without COMPLETE" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.SystemProcess, std.sys.SystemStdio } {
+        assert clot.complete_env<Geo>(clot.Config {}) is .None
+    }
+}

@@ -17,7 +17,7 @@
 
 <p align="center"><img src="docs/assets/terminal.webp" alt="Help for a clot program: every option lists its env variable, a --config option and an Examples section; an invalid DEPLOY_ALL value names the variable in the error" width="800"></p>
 
-clot adds what [Blood](https://github.com/anomalyco/blood)'s command-line parser, `std.cli`, leaves out: values from env variables, `.env` and config files, rules `std.cli` can't express, a richer help page, external subcommands, man pages and markdown docs. If you know Rust's clap and its companion crates, most of it will feel familiar. Your `@derive(cli.Command)` types stay as they are, and `std.cli` still does the parsing, so help, usage, errors and completions look the same with or without clot. It targets Blood 0.0.19; Blood is pre-alpha and changes between releases.
+clot adds what [Blood](https://github.com/anomalyco/blood)'s command-line parser, `std.cli`, leaves out: values from env variables, `.env` and config files, rules `std.cli` can't express, a richer help page, external subcommands, completions for six shells, man pages and markdown docs. If you know Rust's clap and its companion crates, most of it will feel familiar. Your `@derive(cli.Command)` types stay as they are, and `std.cli` still does the parsing, so help, usage, errors and completions look the same with or without clot. It targets Blood 0.0.19; Blood is pre-alpha and changes between releases.
 
 <p align="center"><img src="docs/assets/divider.svg" alt="" width="800"></p>
 
@@ -122,6 +122,26 @@ force = true
 - `clot.man_pages<T>` gives one roff page per command, `clot.markdown<T>` a reference for the whole tree.
 - `clot.spec<T>(config).spec` is the `cli.Spec` clot parses with, for `cli.complete` and friends.
 
+## Completions
+
+`std.cli`'s `--completions bash|zsh|fish` prints a static script. `clot.complete_env<T>` adds dynamic completion, like clap's `CompleteEnv`: the program answers each TAB itself from the spec it parses with, for bash, zsh, fish, elvish, PowerShell and Nushell. Call it first in `main`:
+
+```blood
+if clot.complete_env<Cli>(config) is .Some(code) { return code }
+```
+
+Then load the script for your shell:
+
+```sh
+source <(COMPLETE=bash deploy)                       # ~/.bashrc
+source <(COMPLETE=zsh deploy)                        # ~/.zshrc, after compinit
+COMPLETE=fish deploy | source                        # ~/.config/fish/config.fish
+eval (E:COMPLETE=elvish deploy | slurp)              # ~/.config/elvish/rc.elv
+$env:COMPLETE = "powershell"; deploy | Out-String | Invoke-Expression; Remove-Item Env:\COMPLETE  # $PROFILE
+```
+
+For Nushell, save `COMPLETE=nu deploy` to a file and `source` it from `config.nu`; it chains to any external completer already set. Values come from each field's `complete:` hint or its type's choices; files and directories are left to the shell.
+
 ## Programs
 
 - `clot.run<T>(config) { t => .. }`: the whole program, like `cli.run<T>`. With `external_subcommands`, a top-level word that names no subcommand runs `<name>-<word>` from `PATH` with the rest of the line.
@@ -153,6 +173,7 @@ clot rebuilds the derived spec through `std.cli`'s public builders, adding env n
 - `scan.blood`: the light command-line walk
 - `fallback.blood`: `.env` and TOML loading, and fallback values as argv words
 - `parse.blood`: `run`, `parse*`, external subcommands, rules and error rewording
+- `complete.blood`: `COMPLETE=` answers and the six registration scripts
 - `help.blood`, `docs.blood`, `io.blood`: help extras, man pages and markdown, input and output
 
 <p align="center"><img src="docs/assets/divider.svg" alt="" width="800"></p>

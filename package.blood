@@ -1,5 +1,6 @@
 /// `clot`: extras for `std.cli` programs: env, `.env` and config-file fallbacks, rules, help
-/// extras, external subcommands, man pages and markdown for a `@derive(cli.Command)` type.
+/// extras, external subcommands, dynamic completions, man pages and markdown for a
+/// `@derive(cli.Command)` type.
 Package {
     name: "clot"
     src: "."

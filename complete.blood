@@ -1,0 +1,294 @@
+namespace clot
+
+/// Dynamic completion, like clap's `CompleteEnv`. With `COMPLETE=<shell>` in the environment
+/// the program prints what the shell needs and stops: run bare, the registration script for
+/// `bash`, `zsh`, `fish`, `elvish`, `powershell` or `nu`; called back by that script on each
+/// TAB (with `_CLOT_COMPLETE_INDEX`), the candidates for the word at that index, read from the
+/// same spec clot parses with. Answers `.None` without `COMPLETE`, else the exit code:
+/// `if clot.complete_env<Args>(config) is .Some(code) { return code }` first thing in `main`.
+pub fn complete_env<T: cli.Command>(config: clot.Config) -> Option<u8>
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let .Some(shell) = std.sys.Env.var_non_empty("COMPLETE") else { return .None }
+    let c: clot.Config = config.clone()
+    if c.name is .None { c.name = program_name() }
+    let text: str = match std.sys.Env.var_non_empty("_CLOT_COMPLETE_INDEX") {
+        .Some(at) => answer(c, clot.spec<T>(c), lossy(argv_bytes()), (try cli.read_u64(at)).ok() ?? 0),
+        .None => {
+            let name: str = c.name ?? ""
+            if !plugin_name(name) {
+                std.sys.Stdio.eprintln("error: COMPLETE: the program name '$name' can't go in a completion script")
+                return .Some(2)
+            }
+            match shim(shell, name) {
+                .Some(script) => script,
+                .None => {
+                    std.sys.Stdio.eprintln("error: COMPLETE: no shell '$shell' (bash, zsh, fish, elvish, powershell, nu)")
+                    return .Some(2)
+                },
+            }
+        },
+    }
+    let _ = try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
+    .Some(0)
+}
+
+/// The word being completed, and what goes back in front of each candidate (`--zone=`).
+priv struct Typed {
+    priv text: str,
+    priv prefix: str = "",
+}
+
+/// What one TAB offers.
+priv struct Reply {
+    /// What the shell completes itself: `files`, `dirs` or `none`.
+    priv mode: str = "none",
+    priv words: Vec<str> = [],
+    priv lines: Vec<str> = [],
+}
+
+/// The reply to one TAB on `words` (the program's own name first) at `index`: the mode on the
+/// first line, then one candidate per line, its help after a tab.
+priv fn answer(cfg: clot.Config, b: clot.Spec, words: Vec<str>, index: u64) -> str {
+    let done: Vec<str> = []
+    for k in 1..std.num.min(index, words.len()) { done.push(words[k].clone()) }
+    let cur: str = words.get_cloned(index) ?? ""
+    let n: u64 = done.len()
+    let sc: Scan = scan(cfg, b, done.clone())
+    let r: Reply = Reply {}
+    if sc.help_for is .Some(target) {
+        children(b, target, Typed { text: cur }, mut r)
+        return render(r)
+    }
+    if !done.contains("--") {
+        // bash splits `--zone=eu` into `--zone`, `=` and `eu`, and completes after the `=`.
+        if cur == "=" && n > 0 && value(b, sc, done[n - 1], Typed { text: "" }, false, mut r) { return render(r) }
+        if n > 1 && done[n - 1] == "=" && value(b, sc, done[n - 2], Typed { text: cur.clone() }, false, mut r) { return render(r) }
+        if cur.starts_with("--") {
+            if (try cur.find("=")).ok() is .Some(eq) {
+                let name: str = cur[0..eq].clone()
+                if value(b, sc, name, Typed { text: cur[eq + 1..cur.len()].clone(), prefix: "$name=" }, false, mut r) { return render(r) }
+            }
+        }
+        if n > 0 && value(b, sc, done[n - 1], Typed { text: cur.clone() }, true, mut r) { return render(r) }
+        if cur.starts_with("-") {
+            flags(b, sc, Typed { text: cur }, mut r)
+            return render(r)
+        }
+    }
+    let here: u64 = named_cmd(b, sc)
+    children(b, here, Typed { text: cur.clone() }, mut r)
+    for c in sc.path {
+        if c != here && !b.spec.cmds[c].is_default { continue }
+        for a in b.spec.args {
+            if a.cmd == c && !is_named(a) && !a.hidden { hint(a, Typed { text: cur.clone() }, mut r); break }
+        }
+    }
+    render(r)
+}
+
+/// The reply as the shell scripts read it: the mode, then the candidates, a line each.
+priv fn render(r: Reply) -> str {
+    let out: str = r.mode.clone()
+    out.push("\n")
+    for line in r.lines { out.push(line); out.push("\n") }
+    out
+}
+
+/// Offers the values of the option `spelling` names, if it takes one; `split` when the value is
+/// the next word, which an option with a `default_missing` value doesn't take.
+priv fn value(b: clot.Spec, sc: Scan, spelling: str, typed: Typed, split: bool, mut r: Reply) -> bool {
+    if !spelling.starts_with("-") { return false }
+    let .Some(arg) = find_on_path(b, sc.path, spelling) else { return false }
+    let a: cli.Arg = b.spec.args[arg].clone()
+    if value_words(a) == 0 || (split && a.opts.default_missing.len() > 0) { return false }
+    hint(a, typed, mut r)
+    true
+}
+
+/// `a`'s values, as `std.cli`'s scripts read them: its `complete:` text (`files`, `dirs`,
+/// `none` or words), else its type's choices, else files.
+priv fn hint(a: cli.Arg, typed: Typed, mut r: Reply) {
+    if a.complete == "files" || a.complete == "dirs" { r.mode = a.complete.clone(); return }
+    if a.complete == "none" { return }
+    let words: Vec<str> = std.text.split_whitespace(a.complete)
+    if words.len() == 0 { words = a.choices.clone() }
+    if words.len() == 0 { r.mode = "files"; return }
+    for w in words { offer(mut r, typed, w, "") }
+}
+
+/// The spellings of every visible option on the commands entered, innermost first, then
+/// `--help` and, at the root, `--version` unless a field claims them.
+priv fn flags(b: clot.Spec, sc: Scan, typed: Typed, mut r: Reply) {
+    let n: u64 = sc.path.len()
+    for k in 0..n {
+        for a in b.spec.args {
+            if a.cmd != sc.path[n - 1 - k] || a.hidden { continue }
+            match a.form {
+                .Positional => (),
+                .Option { short, long, .. } | .Flag { short, long, .. } => {
+                    offer(mut r, typed, "--$long", a.help)
+                    if short is .Some(c) { offer(mut r, typed, "-$c", a.help) }
+                },
+            }
+        }
+    }
+    if find_on_path(b, sc.path, "--help") is .None { offer(mut r, typed, "--help", "Print help") }
+    if b.spec.version.len() > 0 && named_cmd(b, sc) == 0 && find_on_path(b, sc.path, "--version") is .None {
+        offer(mut r, typed, "--version", "Print version")
+    }
+}
+
+/// The visible subcommands of `cmd`.
+priv fn children(b: clot.Spec, cmd: u64, typed: Typed, mut r: Reply) {
+    for i in 1..b.spec.cmds.len() {
+        let c: cli.Cmd = b.spec.cmds[i].clone()
+        if c.parent == cmd && !c.is_default && !c.hidden { offer(mut r, typed, c.name, c.help) }
+    }
+}
+
+/// The innermost command the words name (a default subcommand isn't named).
+priv fn named_cmd(b: clot.Spec, sc: Scan) -> u64 {
+    let n: u64 = sc.path.len()
+    for k in 0..n {
+        if !b.spec.cmds[sc.path[n - 1 - k]].is_default { break sc.path[n - 1 - k] }
+    } else {
+        0
+    }
+}
+
+/// Adds `word` with the first line of `help`, once, if it starts with what was typed.
+/// A word with a tab or newline would break the reply's lines, so it is left out.
+priv fn offer(mut r: Reply, typed: Typed, word: str, help: str) {
+    if !word.starts_with(typed.text) || (try word.find("\t")).ok() is .Some(_) || (try word.find("\n")).ok() is .Some(_) || r.words.contains(word) { return }
+    r.words.push(word.clone())
+    let line: str = "${typed.prefix}$word"
+    let first: str = match (try help.find("\n")).ok() { .Some(at) => help[0..at].clone(), .None => help.clone() }
+    if first.len() > 0 {
+        line.push("\t")
+        line.push(std.text.replace(first, "\t", " "))
+    }
+    r.lines.push(line)
+}
+
+/// The registration script for `shell`, completing the program `name` (letters, digits, `-`
+/// and `_` only). Each calls the program back with the words typed so far.
+priv fn shim(shell: str, name: str) -> Option<str> {
+    let f: str = "_clot_${std.text.replace_ascii_byte(name, '-', '_')}"
+    let lines: Vec<str> = if shell == "bash" {
+        [
+            "${f}() {",
+            "    local line mode= cur=$${COMP_WORDS[COMP_CWORD]}",
+            "    COMPREPLY=()",
+            "    while IFS= read -r line; do",
+            "        if [[ -z $$mode ]]; then mode=$$line; continue; fi",
+            "        COMPREPLY+=( \"$${line%%$$'\\t'*}\" )",
+            "    done < <(COMPLETE=bash _CLOT_COMPLETE_INDEX=\"$$COMP_CWORD\" \"$${COMP_WORDS[0]}\" \"$${COMP_WORDS[@]:0:COMP_CWORD+1}\" 2>/dev/null)",
+            "    [[ $$cur == = ]] && cur=",
+            "    case $$mode in",
+            "        files) compopt -o filenames 2>/dev/null; while IFS= read -r line; do COMPREPLY+=( \"$$line\" ); done < <(compgen -f -- \"$$cur\") ;;",
+            "        dirs) compopt -o filenames 2>/dev/null; while IFS= read -r line; do COMPREPLY+=( \"$$line\" ); done < <(compgen -d -- \"$$cur\") ;;",
+            "    esac",
+            "}",
+            "complete -F ${f} $name",
+        ]
+    } else if shell == "zsh" {
+        [
+            "#compdef $name",
+            "${f}() {",
+            "    local -a reply vals descs",
+            "    local line",
+            "    reply=(\"$${(@f)$$(COMPLETE=zsh _CLOT_COMPLETE_INDEX=$$((CURRENT - 1)) \"$${(Q)words[1]}\" \"$${(@Q)words[1,CURRENT]}\" 2>/dev/null)}\")",
+            "    for line in \"$${(@)reply[2,-1]}\"; do",
+            "        [[ -n $$line ]] || continue",
+            "        vals+=(\"$${line%%$$'\\t'*}\")",
+            "        if [[ $$line == *$$'\\t'* ]]; then descs+=(\"$${line%%$$'\\t'*}  -- $${line#*$$'\\t'}\"); else descs+=(\"$$line\"); fi",
+            "    done",
+            "    (( $${#vals} )) && compadd -l -d descs -a vals",
+            "    [[ $$PREFIX == -*=* ]] && compset -P '*='",
+            "    case $${reply[1]} in",
+            "        files) _files ;;",
+            "        dirs) _files -/ ;;",
+            "    esac",
+            "}",
+            "compdef ${f} $name",
+        ]
+    } else if shell == "fish" {
+        [
+            "function ${f}",
+            "    set -l words (commandline -opc)",
+            "    set -l tok (commandline -ct)",
+            "    set -l out (COMPLETE=fish _CLOT_COMPLETE_INDEX=(count $$words) $$words[1] $$words $$tok 2>/dev/null)",
+            "    test (count $$out) -gt 0; or return",
+            "    set -l mode $$out[1]",
+            "    set -e out[1]",
+            "    for line in $$out; echo $$line; end",
+            "    set -l pre (string replace -r -- '^(-[^=]*=)?.*' '$$1' $$tok)",
+            "    set tok (string replace -r -- '^-[^=]*=' '' $$tok)",
+            "    switch $$mode",
+            "        case files",
+            "            for p in (__fish_complete_path $$tok); echo $$pre$$p; end",
+            "        case dirs",
+            "            for p in (__fish_complete_directories $$tok ''); echo $$pre$$p; end",
+            "    end",
+            "end",
+            "complete -c $name -f -a '(${f})'",
+        ]
+    } else if shell == "elvish" {
+        [
+            "use str",
+            "set edit:completion:arg-completer[$name] = {|@words|",
+            "    tmp E:COMPLETE = elvish",
+            "    tmp E:_CLOT_COMPLETE_INDEX = (to-string (- (count $$words) 1))",
+            "    var out = [((external $$words[0]) $$@words 2>/dev/null)]",
+            "    if (== (count $$out) 0) { return }",
+            "    for line $$out[1..] {",
+            "        var parts = [(str:split \"\\t\" $$line)]",
+            "        if (> (count $$parts) 1) {",
+            "            edit:complex-candidate $$parts[0] &display=$$parts[0]' - '$$parts[1]",
+            "        } else {",
+            "            edit:complex-candidate $$line",
+            "        }",
+            "    }",
+            "    if (or (eq $$out[0] files) (eq $$out[0] dirs)) { edit:complete-filename $$words[-1] }",
+            "}",
+        ]
+    } else if shell == "powershell" {
+        [
+            "Register-ArgumentCompleter -Native -CommandName '$name' -ScriptBlock {",
+            "    param($$wordToComplete, $$commandAst, $$cursorPosition)",
+            "    $$words = @($$commandAst.CommandElements | Where-Object { $$_.Extent.StartOffset -lt $$cursorPosition } | ForEach-Object { $$_.Extent.Text })",
+            "    $$index = $$words.Count",
+            "    if ($$wordToComplete -ne '') { $$index -= 1 }",
+            "    $$env:COMPLETE = 'powershell'",
+            "    $$env:_CLOT_COMPLETE_INDEX = \"$$index\"",
+            "    try { $$out = @(& $$words[0] @words 2>$$null) }",
+            "    finally { Remove-Item Env:\\COMPLETE, Env:\\_CLOT_COMPLETE_INDEX -ErrorAction SilentlyContinue }",
+            "    $$out | Select-Object -Skip 1 | ForEach-Object {",
+            "        $$value, $$help = $$_ -split \"`t\", 2",
+            "        if (-not $$help) { $$help = $$value }",
+            "        [System.Management.Automation.CompletionResult]::new($$value, $$value, 'ParameterValue', $$help)",
+            "    }",
+            "}",
+        ]
+    } else if shell == "nu" {
+        [
+            "let ${f}_next = $$env.config.completions?.external?.completer?",
+            "$$env.config.completions.external.completer = {|spans|",
+            "    if ($$spans.0 | path basename) != '$name' {",
+            "        return (if $$${f}_next == null { null } else { do $$${f}_next $$spans })",
+            "    }",
+            "    let out = (with-env {COMPLETE: nu, _CLOT_COMPLETE_INDEX: ((($$spans | length) - 1) | into string)} { run-external $$spans.0 ...$$spans } | lines)",
+            "    let found = ($$out | skip 1 | each {|line|",
+            "        let parts = ($$line | split row -n 2 (char tab))",
+            "        {value: $$parts.0, description: (if ($$parts | length) > 1 { $$parts.1 } else { '' })}",
+            "    })",
+            "    if ($$found | is-empty) and (($$out | first) in [files dirs]) { null } else { $$found }",
+            "}",
+        ]
+    } else {
+        return .None
+    }
+    let out: str = std.text.join(lines, "\n")
+    out.push("\n")
+    .Some(out)
+}

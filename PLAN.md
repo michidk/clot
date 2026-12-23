@@ -84,7 +84,8 @@ guides (`pkg/terminal`, `pkg/ui`):
 
 Done: `--config`, `Rule.DefaultIf`, external subcommands (via `std.sys.run_raw_inherit`, so no FFI;
 the word must be letters, digits, `-` or `_`), `clot.read_input`/`clot.write_output`.
-Left, lowest priority: PowerShell, Elvish and Nushell completion scripts, and dynamic `COMPLETE=` completion.
+Dynamic completion: `clot.complete_env<T>` answers `COMPLETE=<shell>` for bash, zsh, fish, elvish, PowerShell
+and Nushell (registration scripts call the program back), so no static scripts for the last three.
 
 **E. Publish: done.** [michidk/clot](https://github.com/michidk/clot), tag `v0.1.0`, install line in the README, CI on Blood 0.0.19, releases through the shared `common/release` workflow (no registry exists: a Git tag is the release).
 
