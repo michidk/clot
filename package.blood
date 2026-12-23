@@ -2,7 +2,6 @@
 /// help extras, external subcommands, man pages and markdown for a `@derive(cli.Command)` type.
 Package {
     name: "clot"
-    version: "0.1.0"
     src: "."
     caps: [.Env, .Fs, .Process, .Stdio, .Tty]
     deps: [Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }]

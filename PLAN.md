@@ -86,7 +86,7 @@ Done: `--config`, `Rule.DefaultIf`, external subcommands (via `std.sys.run_raw_i
 the word must be letters, digits, `-` or `_`), `clot.read_input`/`clot.write_output`.
 Left, lowest priority: PowerShell, Elvish and Nushell completion scripts, and dynamic `COMPLETE=` completion.
 
-**E. Publish: done.** [michidk/clot](https://github.com/michidk/clot), tag `v0.1.0`, install line in the README, CI on Blood 0.0.19.
+**E. Publish: done.** [michidk/clot](https://github.com/michidk/clot), tag `v0.1.0`, install line in the README, CI on Blood 0.0.19, releases through the shared `common/release` workflow (no registry exists: a Git tag is the release).
 
 ## Not doing
 

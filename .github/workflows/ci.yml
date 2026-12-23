@@ -1,41 +1,79 @@
-name: CI
+name: Test & Lint
 
-on:
-  push:
-    branches: [main]
-  pull_request:
+on: [push, pull_request]
 
 permissions:
   contents: read
 
+env:
+  # renovate: datasource=github-releases depName=anomalyco/blood extractVersion=^v(?<version>.+)$
+  BLOOD_VERSION: 0.0.19
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
-    name: Test
-    runs-on: ubuntu-24.04
-    env:
-      BLOOD_VERSION: 0.0.19
+    name: Test Suite
+    # renovate: datasource=github-runners depName=ubuntu
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - name: Install Clang
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-18 lld-18
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
+
       - name: Install Blood
         run: |
           curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
           sh install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
       - name: Fetch dependencies
         run: blood pkg fetch
-      - name: Check
-        run: blood check
-      - name: Lint
-        run: blood lint
+
       - name: Test
         run: blood test
+
+  lints:
+    name: Lints
+    # renovate: datasource=github-runners depName=ubuntu
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Blood
+        run: |
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Run blood check
+        run: blood check
+
+      - name: Run blood lint
+        run: blood lint
+
+  dependency:
+    name: Dependency Check
+    # A fetched package runs under stricter rules than the root package, so check this commit as a dependency.
+    if: github.event_name == 'push'
+    # renovate: datasource=github-runners depName=ubuntu
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Install Blood
+        run: |
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
       - name: Check as a dependency
-        if: github.event_name == 'push'
         working-directory: ${{ runner.temp }}
         run: |
           mkdir consumer && cd consumer

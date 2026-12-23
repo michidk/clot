@@ -28,4 +28,5 @@ blood check && blood lint       # finish gate: zero refusals, zero lint findings
 - `fallback.blood`: loading `.env` and TOML, resolving each field, and turning values into argv words.
 - `parse.blood`: `run`, `parse*`, external subcommands, rules, redaction and error rewording.
 - `help.blood`: color, examples and wrap width. `docs.blood`: man pages and markdown. `io.blood`: input and output operands.
+- Releasing: once `Test & Lint` passes on `main`, run the **Release** workflow. It tags that commit and publishes notes from `cliff.toml`, so commits must be Conventional Commits. The tag is the version; `package.blood` has none.
 - `PLAN.md`: what's next and why.
