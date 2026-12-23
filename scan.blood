@@ -1,0 +1,167 @@
+namespace clot
+
+/// What a quick walk over argv found: the commands entered (root first), the arguments the
+/// command line names and the texts it gives them, where fallback tokens go (right after the
+/// last subcommand word), the words after rewriting inferred subcommand prefixes and which
+/// ones were rewritten, the target of `help <COMMAND>...`, and the first top-level word that
+/// names no subcommand.
+priv struct Scan {
+    priv path: Vec<u64> = [0],
+    priv set: Vec<u64> = [],
+    priv texts: Vec<(u64, str)> = [],
+    priv insert_at: u64 = 0,
+    priv words: Vec<str> = [],
+    priv renamed: Vec<u64> = [],
+    priv help_for: Option<u64> = .None,
+    priv stray: Option<u64> = .None,
+}
+
+// shortcut: a light scan, not std.cli's matcher: a short cluster whose first letter is unknown
+// is missed, so a fallback for it may still be added (the matcher then reports the duplicate).
+// Upgrade if std.cli exposes its own token walk.
+priv fn scan(cfg: clot.Config, b: clot.Spec, move words: Vec<str>) -> Scan {
+    let sc: Scan = Scan { words }
+    let c: u64 = 0
+    let i: u64 = 0
+    while i < sc.words.len() {
+        let w: str = sc.words[i].clone()
+        if w == "--" { break }
+        if w.starts_with("--") {
+            let eq: Option<u64> = (try w.find("=")).ok()
+            let name: str = match eq { .Some(at) => w[0..at].clone(), .None => w.clone() }
+            if find_on_path(b, sc.path, name) is .Some(arg) {
+                sc.set.push(arg)
+                match eq {
+                    .Some(at) => sc.texts.push((arg, w[at + 1..w.len()].clone())),
+                    .None => {
+                        let takes: u64 = value_words(b.spec.args[arg])
+                        for k in 1..takes + 1 { if sc.words.get_cloned(i + k) is .Some(t) { sc.texts.push((arg, t)) } }
+                        i += takes
+                    },
+                }
+            }
+            i += 1
+            continue
+        }
+        if w.len() > 1 && w.starts_with("-") {
+            i += 1 + short_cluster(b, mut sc, i)
+            continue
+        }
+        if has_children(b.spec, c) {
+            if cfg.help_command && w == "help" && is_clot_help(b, c) {
+                sc.help_for = .Some(help_target(cfg, b, c, sc.words, i + 1))
+                break
+            }
+            match child_named(cfg, b, c, w) {
+                .Some(child) => {
+                    if b.spec.cmds[child].name != w {
+                        sc.words[i] = b.spec.cmds[child].name.clone()
+                        sc.renamed.push(i)
+                    }
+                    c = child
+                    sc.path.push(c)
+                    sc.insert_at = i + 1
+                },
+                .None => if c == 0 && sc.stray is .None && default_child(b.spec, 0) is .None && !has_positional(b, 0) {
+                    sc.stray = .Some(i)
+                },
+            }
+        }
+        i += 1
+    }
+    if default_child(b.spec, c) is .Some(d) { sc.path.push(d) }
+    sc
+}
+
+/// Marks the arguments of the short cluster at word `i` (`-vv`, `-az eu`, `-zeu`), keeps the
+/// value it gives, and answers how many following words that value takes.
+priv fn short_cluster(b: clot.Spec, mut sc: Scan, i: u64) -> u64 {
+    let w: str = sc.words[i].clone()
+    for k in 1..w.len() {
+        let ch: u8 = w.byte(k)
+        if ch >= 128 { return 0 }
+        let one: str = "-"
+        one.push_byte(ch)
+        let .Some(arg) = find_on_path(b, sc.path, one) else { return 0 }
+        sc.set.push(arg)
+        let takes: u64 = value_words(b.spec.args[arg])
+        if takes > 0 {
+            let attached: bool = k + 1 < w.len()
+            if attached { sc.texts.push((arg, w[k + 1..w.len()].clone())) }
+            let more: u64 = if attached { takes - 1 } else { takes }
+            for m in 1..more + 1 { if sc.words.get_cloned(i + m) is .Some(t) { sc.texts.push((arg, t)) } }
+            return more
+        }
+    }
+    0
+}
+
+/// The argument `spelling` names on the deepest entered command that declares it, starting
+/// with the default subcommand of the last one.
+priv fn find_on_path(b: clot.Spec, path: Vec<u64>, spelling: str) -> Option<u64> {
+    let n: u64 = path.len()
+    if default_child(b.spec, path[n - 1]) is .Some(d) {
+        if b.spec.find_option(b.ids[d], spelling) is .Some(id) { return .Some(id.id.to_u64()) }
+    }
+    for k in 0..n {
+        if b.spec.find_option(b.ids[path[n - 1 - k]], spelling) is .Some(id) {
+            return .Some(id.id.to_u64())
+        }
+    }
+    .None
+}
+
+/// How many words after `--name` the argument takes.
+priv fn value_words(a: cli.Arg) -> u64 {
+    match a.form {
+        .Option { arity, .. } => std.num.max(arity.to_u64(), 1),
+        _ => 0,
+    }
+}
+
+/// Whether command index `cmd` takes positional operands of its own.
+priv fn has_positional(b: clot.Spec, cmd: u64) -> bool {
+    for a in b.spec.args {
+        if a.cmd == cmd && !is_named(a) { return true }
+    }
+    false
+}
+
+/// Whether `cmd`'s `help` child is the one clot added (no fields of its own).
+priv fn is_clot_help(b: clot.Spec, cmd: u64) -> bool {
+    let .Some(id) = b.spec.find_child(b.ids[cmd], "help") else { return false }
+    let h: u64 = id.id.to_u64()
+    for a in b.spec.args {
+        if a.cmd == h { return false }
+    }
+    true
+}
+
+/// The child of `cmd` that `word` names: exactly, by alias, or (with `infer_subcommands`) as
+/// the one subcommand it is a prefix of.
+priv fn child_named(cfg: clot.Config, b: clot.Spec, cmd: u64, word: str) -> Option<u64> {
+    if b.spec.find_child(b.ids[cmd], word) is .Some(id) { return .Some(id.id.to_u64()) }
+    if !cfg.infer_subcommands || word.len() == 0 { return .None }
+    let found: Option<u64> = .None
+    for i in 1..b.spec.cmds.len() {
+        let c: cli.Cmd = b.spec.cmds[i].clone()
+        if c.parent == cmd && !c.is_default && c.name.starts_with(word) {
+            if found is .Some(_) { return .None }
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+/// The command `help a b` asks about, starting at `cmd`: the deepest one the words name.
+priv fn help_target(cfg: clot.Config, b: clot.Spec, cmd: u64, words: Vec<str>, from: u64) -> u64 {
+    let c: u64 = cmd
+    for i in from..words.len() {
+        if words[i].starts_with("-") { continue }
+        match child_named(cfg, b, c, words[i]) {
+            .Some(child) => { c = child },
+            .None => break,
+        }
+    }
+    c
+}

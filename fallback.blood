@@ -1,0 +1,131 @@
+namespace clot
+
+/// The `.env` and config files, loaded once per parse.
+priv struct Files {
+    priv dotenv: config.Snapshot,
+    priv toml: config.Snapshot,
+}
+
+/// A value clot found for argument `arg` outside the command line.
+priv struct Fallback {
+    priv arg: u64,
+    priv texts: Vec<str>,
+    priv from: clot.Source,
+}
+
+/// Reads `cfg.dotenv` and the config file: `chosen` (the `--config` value), else
+/// `<PREFIX>_CONFIG`, else `cfg.config`. A missing default file reads as empty; a missing file
+/// someone named, or a broken one, refuses the run.
+priv fn load(cfg: clot.Config, chosen: Option<str>) -> Files needs { std.sys.Env, std.sys.Fs } fails { cli.Usage } {
+    let named: Option<str> = match chosen {
+        .Some(p) => .Some(p.clone()),
+        .None => match cfg.env_prefix { .Some(prefix) => std.sys.Env.var_non_empty("${prefix}_CONFIG"), .None => .None },
+    }
+    try {
+        let dotenv: config.Snapshot = match cfg.dotenv { .Some(p) => config.load_dotenv_file(p, true)?, .None => config.Snapshot.new() }
+        let toml: config.Snapshot = match named {
+            .Some(p) => config.load_toml_file(p, false)?,
+            .None => match cfg.config { .Some(p) => config.load_toml_file(p, true)?, .None => config.Snapshot.new() },
+        }
+        Files { dotenv, toml }
+    } catch {
+        config.Error { issues } => {
+            let what: str = if issues.len() > 0 { issues[0].message.clone() } else { "unreadable" }
+            fail cli.refuse("error: cannot read configuration: $what")
+        },
+    }
+}
+
+/// The value argument `i` takes when the command line doesn't give it: its env variable, the
+/// `.env` file, then the config file under its field reference (`push.force`, or `tags.0`,
+/// `tags.1` for a TOML array).
+priv fn resolve(b: clot.Spec, src: Files, i: u64) -> Option<Fallback> needs { std.sys.Env } {
+    let a: cli.Arg = b.spec.args[i].clone()
+    let name: str = a.opts.env.clone()
+    if name.len() > 0 {
+        if std.sys.Env.var_non_empty(name) is .Some(v) {
+            return .Some(Fallback { arg: i, texts: split(a, v), from: clot.Source.Env { name } })
+        }
+        if src.dotenv.get_str(name) is .Some(v) {
+            if v.len() > 0 {
+                return .Some(Fallback { arg: i, texts: split(a, v.to_owned()), from: clot.Source.DotEnv { name } })
+            }
+        }
+    }
+    let key: str = field_ref(b.spec, a)
+    if src.toml.get_str(key) is .Some(v) {
+        return .Some(Fallback { arg: i, texts: [v.to_owned()], from: clot.Source.Config { key } })
+    }
+    let items: Vec<str> = []
+    loop (k: u64 = 0) {
+        match src.toml.get_str("$key.$k") {
+            .Some(v) => { items.push(v.to_owned()); continue(k + 1) },
+            .None => break,
+        }
+    }
+    if items.len() > 0 { .Some(Fallback { arg: i, texts: items, from: clot.Source.Config { key } }) } else { .None }
+}
+
+/// One variable's text as values: a list field splits on `,` unless `std.cli` splits it itself
+/// (a `delimiter:`).
+priv fn split(a: cli.Arg, move text: str) -> Vec<str> {
+    if a.kind is cli.Kind.Many && a.opts.delimiter.len() == 0 {
+        let out: Vec<str> = []
+        for part in text.split(",") {
+            let t: str = part.trim()
+            if t.len() > 0 { out.push(t) }
+        }
+        out
+    } else {
+        [text]
+    }
+}
+
+/// The command-line words that give `fb`'s value: `--zone=eu`, `--all`, `-v` twice for a count
+/// of 2, `--no-color` or `--flag=false` for a false negatable or toggle flag.
+priv fn tokens_for(b: clot.Spec, fb: Fallback) -> Vec<str> fails { cli.Usage } {
+    let a: cli.Arg = b.spec.args[fb.arg].clone()
+    let long: str = long_of(a) ?? ""
+    let out: Vec<str> = []
+    if a.form is .Flag { .. } {
+        let text: str = fb.texts[0].clone()
+        let .Some(n) = flag_count(text) else {
+            fail source_error(b, b.ids[a.cmd], fb.from, text, "expected true or false, or a count")
+        }
+        if n == 0 {
+            if a.kind is cli.Kind.Toggle { out.push("$long=false") }
+            else if a.form is .Flag { negatable: true, .. } { out.push("--no-${long[2..long.len()]}") }
+        }
+        for _ in 0..n { out.push(long.clone()) }
+    } else {
+        for t in fb.texts { out.push("$long=$t") }
+    }
+    out
+}
+
+/// How many times a flag's text sets it: `1 true yes on y` once, `0 false no off n` never, a
+/// number that many times (a count), anything else is refused.
+priv fn flag_count(text: str) -> Option<u64> {
+    let t: str = std.text.ascii_lower_str(text.trim())
+    if t == "true" || t == "yes" || t == "on" || t == "y" { return .Some(1) }
+    if t == "false" || t == "no" || t == "off" || t == "n" { return .Some(0) }
+    (try std.num.parse_u64(t)).ok()
+}
+
+/// How an error names where a fallback came from.
+priv fn label(from: clot.Source) -> str {
+    match from {
+        .Env { name } => "$name (environment)",
+        .DotEnv { name } => "$name (.env)",
+        .Config { key } => "$key (config file)",
+        .Default => "default",
+        .Cli => "command line",
+    }
+}
+
+priv fn fallback_of(fbs: Vec<Fallback>, arg: u64) -> Option<Fallback> {
+    for fb in fbs {
+        if fb.arg == arg { return .Some(fb.clone()) }
+    }
+    .None
+}

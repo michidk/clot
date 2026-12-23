@@ -1,0 +1,25 @@
+namespace clot
+
+test "man pages" {
+    let config: clot.Config = clot.Config { env_prefix: .Some("DEPLOY"), examples: [clot.Example { line: "deploy status" }] }
+    let pages: Vec<clot.Page> = clot.man_pages<Deploy>(config)
+    let names: Vec<str> = []
+    for p in pages { names.push(p.name.clone()) }
+    assert names == ["deploy", "deploy-push", "deploy-status"]
+    let root: str = pages[0].text.clone()
+    assert root.starts_with(".TH DEPLOY 1 \"\" \"deploy 1.2.0\"\n.SH NAME\ndeploy \\- Ship builds.\n.SH SYNOPSIS\n")
+    assert root.contains(".TP\n\\fB\\-z, \\-\\-zone <NAME>\\fR\nTarget zone [env: DEPLOY_ZONE]\n")
+    assert root.contains(".SH ENVIRONMENT\n.TP\n.B DEPLOY_VERBOSE\n") && root.contains(".TP\n.B DEPLOY_ZONE\nSets \\fB\\-\\-zone\\fR.\n")
+    assert root.contains(".SH COMMANDS\n.TP\n\\fBpush\\fR\nPush a build\n")
+    assert root.contains(".SH EXAMPLES\n.TP\n.B deploy status\n")
+    assert !root.contains("help")
+}
+
+test "markdown reference" {
+    let doc: str = clot.markdown<Deploy>(clot.Config { env_prefix: .Some("DEPLOY") })
+    assert doc.starts_with("# `deploy`\n\nShip builds.\n\n```text\nUsage: deploy [OPTIONS] <COMMAND>\n```\n")
+    assert doc.contains("- `-z, --zone <NAME>`: Target zone (env: DEPLOY_ZONE)\n")
+    assert doc.contains("- `--port <PORT>`: Port (env: DEPLOY_PORT) (default: 80)\n")
+    assert doc.contains("\n## `deploy push`\n\nPush a build\n")
+    assert !doc.contains("`help`")
+}

@@ -1,0 +1,213 @@
+namespace clot
+
+/// A `std.cli` spec rebuilt with clot's additions, plus each command's id by index (the
+/// builders are the only way to get a [[cli.CmdId]] outside `std.cli`).
+pub struct Spec {
+    pub spec: cli.Spec,
+    priv ids: Vec<cli.CmdId>,
+    /// The arguments whose env name clot made up from the prefix.
+    priv auto_env: Vec<u64> = [],
+    /// The root `--config <FILE>` clot added, which isn't a field of the parsed type.
+    priv config_arg: Option<u64> = .None,
+}
+
+/// The spec clot parses `T` with: `cli.describe<T>` copied through `std.cli`'s public builders,
+/// adding automatic env names, `help` subcommands, `--config` and the wrap width. Help,
+/// errors, usage and completions read it like any spec.
+pub fn spec<T: cli.Command>(config: clot.Config) -> clot.Spec {
+    rebuild(config, cli.describe<T>(config.name ?? ""))
+}
+
+// shortcut: reads `std.cli`'s private `Arg`/`Cmd` fields, which 0.0.19 allows (writes are
+// refused); if a release seals reads, port to a public read API (see PLAN.md, C).
+// The patterns name every field without `..`, but Blood accepts a pattern that leaves one out:
+// "a rebuilt spec parses and documents like the original" is the check that a release's new
+// field (`Flag { count }` on main) still survives.
+priv fn rebuild(cfg: clot.Config, src: cli.Spec) -> clot.Spec {
+    let s: cli.Spec = cli.root(src.cmds[0].name.clone(), src.cmds[0].help.clone())
+    s = cli.with_version(s, src.version)
+    s = cli.with_after_help(s, src.after_help)
+    s = cli.with_usage_lines(s, src.usage_lines.clone())
+    s = cli.with_wrap(s, cfg.width ?? src.wrap)
+    s = cli.with_error_style(s, src.error_style.clone())
+    let ids: Vec<cli.CmdId> = [cli.ROOT_CMD]
+    for i in 1..src.cmds.len() {
+        let parent: cli.CmdId = ids[src.cmds[i].parent]
+        let id: cli.CmdId = if src.cmds[i].is_default {
+            cli.default_sub(mut s, parent, src.cmds[i].help.clone())
+        } else {
+            cli.sub_aliased(mut s, parent, src.cmds[i].name.clone(), src.cmds[i].aliases.clone(), src.cmds[i].help.clone())
+        }
+        if src.cmds[i].hidden { cli.hide(mut s, id) }
+        ids.push(id)
+    }
+    let auto_env: Vec<u64> = []
+    for a in src.args {
+        let opts: cli.ArgOptions = a.opts.clone()
+        let r: str = field_ref(src, a)
+        if cfg.env_prefix is .Some(prefix) {
+            if opts.env.len() == 0 && is_named(a) && !cfg.no_env.contains(r) {
+                opts.env = env_name(prefix, r)
+                auto_env.push(s.args.len())
+            }
+        }
+        let role: cli.ArgRole = match a.form {
+            .Positional => cli.ArgRole.Positional { value_name: a.value_name.clone(), default: a.default.clone() },
+            .Option { short, long, aliases, last_wins, arity } => cli.ArgRole.Option {
+                short: short.clone() ?? "", long: long.clone(), aliases: aliases.clone(), last_wins, arity,
+                value_name: a.value_name.clone(), default: a.default.clone(),
+            },
+            .Flag { short, long, aliases, negatable } => cli.ArgRole.Flag {
+                short: short.clone() ?? "", long: long.clone(), aliases: aliases.clone(), negatable,
+                default: a.default.clone(),
+            },
+        }
+        let _ = cli.arg(mut s, ids[a.cmd], a.field.clone(), a.kind, cli.Attrs {
+            role, help: a.help.clone(), opts, section: a.section.clone(), hidden: a.hidden,
+            short_help: a.short_help, complete: a.complete.clone(), choices: a.choices.clone(),
+        })
+    }
+    let config_arg: Option<u64> = .None
+    if cfg.config is .Some(path) {
+        if s.find_arg(cli.ROOT_CMD, "config") is .None && s.find_option(cli.ROOT_CMD, "--config") is .None {
+            config_arg = .Some(s.args.len())
+            let env: str = match cfg.env_prefix { .Some(p) => "${p}_CONFIG", .None => "" }
+            let _ = cli.arg(mut s, cli.ROOT_CMD, "config", cli.Kind.One, cli.Attrs {
+                role: cli.ArgRole.Option { long: "config", last_wins: true, value_name: "FILE", default: .Some(path.clone()) },
+                help: "Read settings from FILE", opts: cli.ArgOptions { env },
+            })
+        }
+    }
+    if cfg.help_command {
+        let n: u64 = ids.len()
+        for i in 0..n {
+            if has_children(s, i) && s.find_child(ids[i], "help") is .None {
+                let _ = cli.sub(mut s, ids[i], "help", "Print this message or the help of the given subcommand(s)")
+            }
+        }
+    }
+    clot.Spec { spec: s, ids, auto_env, config_arg }
+}
+
+/// The first mistake in `cfg` against `b`: a field name in `secrets`, `no_env` or `rules` that
+/// names no field (a misspelled secret would leak), an example for a command that doesn't
+/// exist, or an automatic env name another argument already uses.
+priv fn problem(cfg: clot.Config, b: clot.Spec) -> Option<str> {
+    for r in cfg.secrets { if find_ref(b, r) is .None { return .Some("secrets names no field '$r'") } }
+    for r in cfg.no_env { if find_ref(b, r) is .None { return .Some("no_env names no field '$r'") } }
+    for rule in cfg.rules {
+        let refs: Vec<str> = match rule {
+            .RequiredUnless { field, unless } => { let all: Vec<str> = unless.clone(); all.push(field.clone()); all },
+            .RequiredIf { field, other, .. } => [field.clone(), other.clone()],
+            .DefaultIf { field, other, .. } => [field.clone(), other.clone()],
+        }
+        for r in refs { if find_ref(b, r) is .None { return .Some("rules names no field '$r'") } }
+    }
+    for e in cfg.examples {
+        let known: bool = false
+        for c in 0..b.ids.len() { if std.text.join(cmd_path(b.spec, c), " ") == e.cmd { known = true } }
+        if !known { return .Some("examples names no command '${e.cmd}'") }
+    }
+    for i in b.auto_env {
+        let name: str = b.spec.args[i].opts.env.clone()
+        for j in 0..b.spec.args.len() {
+            if j != i && b.spec.args[j].opts.env == name {
+                return .Some("env name $name is used by both '${field_ref(b.spec, b.spec.args[i])}' and '${field_ref(b.spec, b.spec.args[j])}'")
+            }
+        }
+    }
+    .None
+}
+
+/// Whether `a` is spelled with dashes (an option, flag or count), not a positional.
+priv fn is_named(a: cli.Arg) -> bool {
+    !(a.form is .Positional)
+}
+
+/// Whether command `cmd` has any named subcommand.
+priv fn has_children(s: cli.Spec, cmd: u64) -> bool {
+    for i in 1..s.cmds.len() {
+        if s.cmds[i].parent == cmd && i != cmd && !s.cmds[i].is_default { break true }
+    } else {
+        false
+    }
+}
+
+/// Command `cmd`'s default subcommand, which runs when no child is named.
+priv fn default_child(s: cli.Spec, cmd: u64) -> Option<u64> {
+    for i in 1..s.cmds.len() {
+        if s.cmds[i].parent == cmd && i != cmd && s.cmds[i].is_default { break .Some(i) }
+    } else {
+        .None
+    }
+}
+
+/// The subcommand names from the root down to `cmd`, the root's own name excluded.
+priv fn cmd_path(s: cli.Spec, cmd: u64) -> Vec<str> {
+    let rev: Vec<str> = []
+    let c: u64 = cmd
+    while c != 0 {
+        if s.cmds[c].name.len() > 0 { rev.push(s.cmds[c].name.clone()) }
+        c = s.cmds[c].parent
+    }
+    let out: Vec<str> = []
+    let n: u64 = rev.len()
+    for i in 0..n { out.push(rev[n - 1 - i].clone()) }
+    out
+}
+
+/// How clot names `a`: its field after its subcommand path (`zone`, `push.force`).
+priv fn field_ref(s: cli.Spec, a: cli.Arg) -> str {
+    let path: Vec<str> = cmd_path(s, a.cmd)
+    path.push(a.field.clone())
+    std.text.join(path, ".")
+}
+
+/// `<PREFIX>_<REF>` in upper snake case: `DEPLOY_PUSH_DRY_RUN` for `push.dry-run`.
+priv fn env_name(prefix: str, r: str) -> str {
+    let up: str = std.text.ascii_upper_str(r)
+    up = std.text.replace_ascii_byte(up, '.', '_')
+    up = std.text.replace_ascii_byte(up, '-', '_')
+    "${prefix}_${up}"
+}
+
+/// The index of the argument field reference `r` names, or `.None`.
+priv fn find_ref(b: clot.Spec, r: str) -> Option<u64> {
+    for i in 0..b.spec.args.len() {
+        if field_ref(b.spec, b.spec.args[i]) == r { break .Some(i) }
+    } else {
+        .None
+    }
+}
+
+/// The value name help shows for `a`: its own, else its field in upper case.
+priv fn value_name(a: cli.Arg) -> str {
+    if a.value_name.len() > 0 { a.value_name.clone() } else { std.text.ascii_upper_str(a.field) }
+}
+
+/// The left column of `a`'s help row: `-z, --zone <NAME>`, `--all`, `<TARGET>`.
+priv fn spelling(a: cli.Arg) -> str {
+    match a.form {
+        .Positional => "<${value_name(a)}>",
+        .Option { short, long, arity, .. } => {
+            let out: str = if short is .Some(c) { "-$c, " } else { "" }
+            out.push("--$long")
+            for _ in 0..std.num.max(arity.to_u64(), 1) { out.push(" <${value_name(a)}>") }
+            out
+        },
+        .Flag { short, long, .. } => {
+            let out: str = if short is .Some(c) { "-$c, " } else { "" }
+            out.push("--$long")
+            out
+        },
+    }
+}
+
+/// `a`'s long spelling (`--zone`), or `.None` for a positional.
+priv fn long_of(a: cli.Arg) -> Option<str> {
+    match a.form {
+        .Positional => .None,
+        .Option { long, .. } => .Some("--$long"),
+        .Flag { long, .. } => .Some("--$long"),
+    }
+}

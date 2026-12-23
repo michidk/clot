@@ -1,0 +1,388 @@
+namespace clot
+
+/// Runs a `T` as the whole program, like `cli.run<T>`: parses the process's command line with
+/// [[clot.parse]], names usage after the executable, sizes help to the terminal, runs an
+/// external subcommand when asked to, and reports help, version or a usage error through
+/// `cli.report`. Otherwise hands `T` to `body`.
+@inline
+pub fn run<T: cli.Command>(config: clot.Config, body: |T| -> u8 fails E) -> u8
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails E {
+    let c: clot.Config = config.clone()
+    if c.name is .None { c.name = program_name() }
+    if c.width is .None && std.sys.Env.var_non_empty("COLUMNS") is .None && std.sys.Stdio.is_tty(1) {
+        c.width = tty_width()
+    }
+    if c.external_subcommands {
+        if external(c, clot.spec<T>(c)) is .Some(code) { return code }
+    }
+    let parsed: T = try {
+        clot.parse<T>(c)?
+    } catch {
+        u => return cli.report(u),
+    }
+    body(parsed)?
+}
+
+/// Parses the process's command line as a `T` under `config`. Each field takes, in order: the
+/// command line, its env variable, the `.env` file, the config file, a [[clot.Rule.DefaultIf]],
+/// its own default. `--help`, `--version` and `help <COMMAND>` fail with a `cli.Usage` whose
+/// `code` is 0.
+pub fn parse<T: cli.Command>(config: clot.Config) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {
+    let (value, _origins) = clot.parse_traced<T>(config)?
+    value
+}
+
+/// [[clot.parse]] over `args` instead of the process's command line, for tests (clap's
+/// `try_parse_from`); env and files still come from the provided services.
+pub fn parse_from<T: cli.Command>(config: clot.Config, args: Vec<str>) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {
+    let raw: Vec<std.bytes.Bytes> = []
+    for a in args { raw.push(bytes_of(a)) }
+    provide { Argv(raw) } {
+        clot.parse<T>(config)?
+    }
+}
+
+/// [[clot.parse]], also saying where every field of the chosen commands came from.
+pub fn parse_traced<T: cli.Command>(config: clot.Config) -> (T, Vec<clot.Origin>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {
+    let st: Style = style_of(config)
+    let c: clot.Config = config.clone()
+    c.width = st.width
+    let b: clot.Spec = clot.spec<T>(c)
+    if problem(c, b) is .Some(why) { fail cli.refuse("error: clot.Config: $why") }
+    let raw: Vec<std.bytes.Bytes> = argv_bytes()
+    if raw.len() == 0 && c.help_if_empty {
+        fail help_page(c, b, 0, cli.HelpLevel.Long, st)
+    }
+    let sc: Scan = scan(c, b, lossy(raw))
+    if sc.help_for is .Some(h) {
+        fail help_page(c, b, h, cli.HelpLevel.Long, st)
+    }
+    let hidden: Vec<str> = []
+    let chosen: Option<str> = .None
+    for (arg, text) in sc.texts {
+        if is_secret(c, b, arg) { hidden.push(text.clone()) }
+        if b.config_arg == .Some(arg) { chosen = .Some(text.clone()) }
+    }
+    let src: Files = load(c, chosen)?
+    let fbs: Vec<Fallback> = []
+    for i in 0..b.spec.args.len() {
+        let arg: cli.Arg = b.spec.args[i].clone()
+        if !is_named(arg) || b.config_arg == .Some(i) || !sc.path.contains(arg.cmd) || sc.set.contains(i) { continue }
+        let .Some(fb) = resolve(b, src, i) else { continue }
+        if is_secret(c, b, i) { for t in fb.texts { hidden.push(t.clone()) } }
+        fbs.push(fb)
+    }
+    let tokens: Vec<str> = try { tokens_of(b, fbs)? } catch { u => fail hide(u, hidden) }
+    let m: cli.Matches = try {
+        matched(b, sc, raw, tokens)?
+    } catch {
+        u => fail hide(reword(c, b, fbs, st, u), hidden),
+    }
+    let extra: Vec<Fallback> = defaults(c, b, m)
+    if extra.len() > 0 {
+        for t in try { tokens_of(b, extra)? } catch { u => fail hide(u, hidden) } { tokens.push(t.clone()) }
+        for fb in extra { fbs.push(fb.clone()) }
+        m = try {
+            matched(b, sc, raw, tokens)?
+        } catch {
+            u => fail hide(reword(c, b, fbs, st, u), hidden),
+        }
+    }
+    check_rules(c, b, m)?
+    let value: T = try {
+        cli.Command.decode<T>(m, cli.ROOT_CMD)?
+    } catch {
+        u => fail hide(reword(c, b, fbs, st, u), hidden),
+    }
+    (value, origins(b, fbs, m))
+}
+
+/// `std.cli`'s match of the command line with the fallback `tokens` added after the last
+/// subcommand word and inferred subcommand names spelled out. Every env name clot handles is
+/// hidden from `std.cli`, which would otherwise read it unnormalized.
+priv fn matched(b: clot.Spec, sc: Scan, raw: Vec<std.bytes.Bytes>, tokens: Vec<str>) -> cli.Matches
+    needs { std.sys.Env } fails { cli.Usage } {
+    let patch: std.sys.EnvPatch = std.sys.EnvPatch.new()
+    for a in b.spec.args {
+        if a.opts.env.len() > 0 { patch = patch.unset(a.opts.env) }
+    }
+    provide { std.sys.Env.Overlay(patch) } {
+        if tokens.len() == 0 && sc.renamed.len() == 0 {
+            cli.match_env_bytes(b.spec.clone())?
+        } else {
+            let line: Vec<std.bytes.Bytes> = []
+            for k in 0..raw.len() {
+                if k == sc.insert_at { for t in tokens { line.push(bytes_of(t)) } }
+                // A renamed word was a prefix of a subcommand name, so it was text to begin with.
+                line.push(if sc.renamed.contains(k) { bytes_of(sc.words[k]) } else { raw[k].clone() })
+            }
+            if sc.insert_at >= raw.len() { for t in tokens { line.push(bytes_of(t)) } }
+            provide { Argv(line) } { cli.match_env_bytes(b.spec.clone())? }
+        }
+    }
+}
+
+priv fn tokens_of(b: clot.Spec, fbs: Vec<Fallback>) -> Vec<str> fails { cli.Usage } {
+    let out: Vec<str> = []
+    for fb in fbs {
+        for t in tokens_for(b, fb)? { out.push(t.clone()) }
+    }
+    out
+}
+
+/// The command line after the program's name, byte for byte.
+priv fn argv_bytes() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
+    let out: Vec<std.bytes.Bytes> = []
+    loop (i: u64 = 0) {
+        match std.sys.Env.arg_bytes(i) {
+            .Some(w) => { out.push(w); continue(i + 1) },
+            .None => break,
+        }
+    }
+    out
+}
+
+/// `raw` as text for scanning; ill-formed UTF-8 reads as U+FFFD, and `std.cli` still gets the bytes.
+priv fn lossy(raw: Vec<std.bytes.Bytes>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in raw { out.push(w.clone().into_str_lossy()) }
+    out
+}
+
+priv fn bytes_of(s: str) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    out.push_str(s)
+    out
+}
+
+/// `words` as the command line, everything else from the enclosing environment.
+priv layer Argv(move words: Vec<std.bytes.Bytes>): std.sys.Env needs { std.sys.Env } {
+    fn arg(i: u64) -> Option<str> {
+        match words.get_cloned(i) {
+            .Some(w) => .Some(w.into_str_lossy()),
+            .None => .None,
+        }
+    }
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { words.get_cloned(i) }
+    ..
+}
+
+/// Runs `<name>-<word>` for the first top-level word that names no subcommand, with the words
+/// after it, when that program is on `PATH`; `.None` leaves the line to [[clot.parse]].
+priv fn external(cfg: clot.Config, b: clot.Spec) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let raw: Vec<std.bytes.Bytes> = argv_bytes()
+    let sc: Scan = scan(cfg, b, lossy(raw))
+    let .Some(i) = sc.stray else { return .None }
+    let prog: str = "${cfg.name ?? b.spec.cmds[0].name}-${sc.words[i]}"
+    if !plugin_name(sc.words[i]) { return .None }
+    let .Some(path) = std.sys.which(prog, std.sys.WhichMode.BinaryOnly) else { return .None }
+    let argv: Vec<std.bytes.Bytes> = [bytes_of(path)]
+    for k in i + 1..raw.len() { argv.push(raw[k].clone()) }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit,
+        own_group: false, reset_sigpipe: true,
+    }
+    try {
+        .Some(match std.sys.run_raw_inherit(std.sys.RawCommand { argv, cwd: "" }, opts)? {
+            .Code { code } => code,
+            .Signal { number } => 128 + number,
+            .Unknown => 1,
+        })
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: cannot run '$prog'")
+            .Some(126)
+        },
+    }
+}
+
+/// Whether `word` can name an external subcommand: letters, digits, `-` and `_`, so a word
+/// like `../x` never reaches a path lookup.
+priv fn plugin_name(word: str) -> bool {
+    if word.len() == 0 || word.starts_with("-") { return false }
+    for k in 0..word.len() {
+        let ch: u8 = word.byte(k)
+        let ok: bool = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// The running executable's file name, or `.None` when the platform can't say (the type's own
+/// name is used then).
+priv fn program_name() -> Option<str> needs { std.sys.Process } {
+    let path: str = (try std.sys.Process.self_path()).ok() ?? ""
+    match std.path.file_name_view(path) {
+        .Some(n) => .Some(n.to_owned()),
+        .None => .None,
+    }
+}
+
+/// Columns of the terminal on stdout, or `.None` when it can't say.
+priv fn tty_width() -> Option<u64> needs { std.sys.Tty } {
+    let fd: std.os.Fd = std.os.from_raw(1)
+    let size: Option<std.sys.Winsize> = (try std.sys.Tty.winsize(fd)).ok()
+    let _ = std.os.into_raw(move fd)
+    match size {
+        .Some(ws) => if ws.cols > 0 { .Some(ws.cols.to_u64()) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Every field of the chosen commands and its source.
+priv fn origins(b: clot.Spec, fbs: Vec<Fallback>, m: cli.Matches) -> Vec<clot.Origin> {
+    let path: Vec<u64> = chosen_path(b, m)
+    let out: Vec<clot.Origin> = []
+    for i in 0..b.spec.args.len() {
+        let arg: cli.Arg = b.spec.args[i].clone()
+        if !path.contains(arg.cmd) || b.config_arg == .Some(i) { continue }
+        let source: clot.Source = match fallback_of(fbs, i) {
+            .Some(fb) => fb.from,
+            .None => if cli.count_hits(m, b.ids[arg.cmd], arg.field) > 0 { clot.Source.Cli } else { clot.Source.Default },
+        }
+        out.push(clot.Origin { field: field_ref(b.spec, arg), source })
+    }
+    out
+}
+
+/// The commands `m` entered, root first.
+priv fn chosen_path(b: clot.Spec, m: cli.Matches) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let cur: cli.CmdId = cli.ROOT_CMD
+    loop {
+        let next: cli.CmdId = cli.chosen(m, cur)
+        if next == cur { break }
+        out.push(next.id.to_u64())
+        cur = next
+    }
+    out
+}
+
+/// Whether a rule's condition holds: `other` was given, or has the text `equals`.
+priv fn holds(b: clot.Spec, m: cli.Matches, path: Vec<u64>, other: str, equals: Option<str>) -> bool {
+    match equals {
+        .None => given(b, m, path, other),
+        .Some(e) => text_of(b, m, path, other) == .Some(e.clone()),
+    }
+}
+
+/// Fails with the first required-unless or required-if rule the parsed line breaks, as
+/// `std.cli`'s own missing-argument error.
+priv fn check_rules(cfg: clot.Config, b: clot.Spec, m: cli.Matches) fails { cli.Usage } {
+    let path: Vec<u64> = chosen_path(b, m)
+    for rule in cfg.rules {
+        let (field, needed): (str, bool) = match rule {
+            .RequiredUnless { field, unless } => {
+                let any: bool = false
+                for u in unless { if given(b, m, path, u) { any = true } }
+                (field.clone(), !any)
+            },
+            .RequiredIf { field, other, equals } => (field.clone(), holds(b, m, path, other, equals)),
+            .DefaultIf { field, .. } => (field.clone(), false),
+        }
+        if !needed || given(b, m, path, field) { continue }
+        let .Some(i) = find_ref(b, field) else { continue }
+        let arg: cli.Arg = b.spec.args[i].clone()
+        let cmd: cli.CmdId = b.ids[arg.cmd]
+        let .Some(id) = b.spec.find_arg(cmd, arg.field) else { continue }
+        fail usage_error(b, cli.ParseError.MissingRequired { cmd, args: [id] })
+    }
+}
+
+/// The values [[clot.Rule.DefaultIf]] rules give fields of the entered commands that nothing
+/// else set.
+priv fn defaults(cfg: clot.Config, b: clot.Spec, m: cli.Matches) -> Vec<Fallback> {
+    let path: Vec<u64> = chosen_path(b, m)
+    let out: Vec<Fallback> = []
+    for rule in cfg.rules {
+        let .DefaultIf { field, other, equals, value } = rule else { continue }
+        if !holds(b, m, path, other, equals) || given(b, m, path, field) { continue }
+        let .Some(i) = find_ref(b, field) else { continue }
+        if !path.contains(b.spec.args[i].cmd) || fallback_of(out, i) is .Some(_) { continue }
+        out.push(Fallback { arg: i, texts: [value.clone()], from: clot.Source.Default })
+    }
+    out
+}
+
+/// Whether field reference `r` on an entered command was given (command line or fallback).
+priv fn given(b: clot.Spec, m: cli.Matches, path: Vec<u64>, r: str) -> bool {
+    let .Some(i) = find_ref(b, r) else { return false }
+    let arg: cli.Arg = b.spec.args[i].clone()
+    path.contains(arg.cmd) && cli.count_hits(m, b.ids[arg.cmd], arg.field) > 0
+}
+
+/// The last text given for field reference `r`, or `.None`.
+priv fn text_of(b: clot.Spec, m: cli.Matches, path: Vec<u64>, r: str) -> Option<str> {
+    if !given(b, m, path, r) { return .None }
+    let .Some(i) = find_ref(b, r) else { return .None }
+    let arg: cli.Arg = b.spec.args[i].clone()
+    let texts: Vec<str> = cli.texts(m, b.ids[arg.cmd], arg.field)
+    texts.get_cloned(texts.len() - 1)
+}
+
+priv fn is_secret(cfg: clot.Config, b: clot.Spec, arg: u64) -> bool {
+    cfg.secrets.contains(field_ref(b.spec, b.spec.args[arg]))
+}
+
+/// A refusal rendered the way the program renders all of its errors.
+priv fn usage_error(b: clot.Spec, move err: cli.ParseError) -> cli.Usage {
+    let cmd: cli.CmdId = err.cmd()
+    cli.Usage {
+        message: cli.render_error(b.spec, err, b.spec.error_style),
+        usage: cli.usage(b.spec, cmd),
+        code: 2,
+        kind: cli.UsageKind.Error { err },
+    }
+}
+
+/// A value from env or a file that didn't read, naming its source: `std.cli` words an
+/// `InvalidValue` after the option's own spelling, which the user never typed.
+priv fn source_error(b: clot.Spec, cmd: cli.CmdId, from: clot.Source, raw: str, why: str) -> cli.Usage {
+    usage_error(b, cli.ParseError.Custom { cmd, message: "invalid value '$raw' for '${label(from)}': $why" })
+}
+
+/// `u` with every secret text in its message replaced by `<redacted>`.
+// shortcut: replaces the text wherever it occurs, so a one-character secret blanks that
+// character in the whole message; fine for tokens and passwords, revisit if that bites.
+priv fn hide(move u: cli.Usage, hidden: Vec<str>) -> cli.Usage {
+    if u.code == 0 || hidden.len() == 0 { return u }
+    let message: str = u.message.clone()
+    for h in hidden {
+        if h.len() > 0 { message = message.replace(h, "<redacted>") }
+    }
+    cli.Usage { message, usage: u.usage.clone(), code: u.code, kind: u.kind.clone() }
+}
+
+/// `u` with clot's touches: help pages get examples and color; an invalid value that came from
+/// env or a file names its source instead of a flag nobody typed; a secret's value is hidden
+/// from the structured error too.
+priv fn reword(cfg: clot.Config, b: clot.Spec, fbs: Vec<Fallback>, st: Style, move u: cli.Usage) -> cli.Usage {
+    match u.kind {
+        .Help { level } => {
+            for i in 0..b.ids.len() {
+                if cli.usage(b.spec, b.ids[i]) == u.usage { return help_page(cfg, b, i, level, st) }
+            }
+            u
+        },
+        .Error { err } => match err {
+            .InvalidValue { cmd, arg, flag, raw, expected, detail } => {
+                let i: u64 = arg.id.to_u64()
+                let secret: bool = is_secret(cfg, b, i)
+                let why: str = if detail.len() > 0 && !secret { detail.clone() } else { "expected $expected" }
+                match fallback_of(fbs, i) {
+                    .Some(fb) => source_error(b, cmd, fb.from, raw, why),
+                    .None => if secret {
+                        usage_error(b, cli.ParseError.InvalidValue {
+                            cmd, arg, flag: flag.clone(), raw: "<redacted>", expected: expected.clone(),
+                        })
+                    } else {
+                        u
+                    },
+                }
+            },
+            _ => u,
+        },
+        _ => u,
+    }
+}

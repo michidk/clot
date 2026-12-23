@@ -1,0 +1,21 @@
+namespace clot
+
+priv fn operand(text: str) -> cli.RawOperand {
+    cli.RawOperand { path: std.path.OsPath.from_str(text) }
+}
+
+test "input and output are files, or the standard streams for -" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("in.txt", "from a file")?
+        assert clot.read_input(operand("in.txt"))?.into_str_lossy() == "from a file"
+        std.sys.Stdio.CaptureControl.feed_text("from stdin")
+        assert clot.read_input(operand("-"))?.into_str_lossy() == "from stdin"
+        clot.write_output(operand("out.txt"), bytes_of("to a file").into_vec())?
+        assert std.sys.Fs.read_text("out.txt")? == "to a file"
+        clot.write_output(operand("-"), bytes_of("to stdout").into_vec())?
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "to stdout"
+        let literal: cli.RawOperand = cli.RawOperand { path: std.path.OsPath.from_str("-"), after_double_dash: true }
+        clot.write_output(literal, bytes_of("a file named -").into_vec())?
+        assert std.sys.Fs.read_text("-")? == "a file named -"
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "output": "clot.svg",
+  "sha256": "cfb465d3a67dc06d454ef37336f31741e0bf48f7db15e6f545e2cf6874ed6741",
+  "source": "hand-drawn SVG; L and O glyphs and the ink filter reused from Blood's docs/assets/blood.svg (MIT, anomalyco/blood v0.0.19); C, T and the prompt cut-out drawn to match",
+  "transformations": []
+}

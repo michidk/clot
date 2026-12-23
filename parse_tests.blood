@@ -1,0 +1,211 @@
+namespace clot
+
+test "parses like std.cli without extras" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        assert outcome(clot.Config {}, "-vv -z eu push --force t", []) == "zone=eu all=false token=- tags= port=80 v=2 push(force=true,t)"
+        let plain: str = show_deploy(cli.parse<Deploy>(words("-vv -z eu push --force t"))?)
+        assert outcome(clot.Config {}, "-vv -z eu push --force t", []) == plain
+    }
+}
+
+test "help subcommand" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let pushed: str = outcome(clot.Config {}, "push --help", [])
+        assert outcome(clot.Config {}, "help push", []) == pushed
+        assert outcome(clot.Config {}, "help", []) == outcome(clot.Config {}, "--help", [])
+        assert outcome(clot.Config {}, "--help", []).contains("  help    Print this message or the help of the given subcommand(s)")
+        assert outcome(clot.Config { help_command: false }, "help", []).starts_with("[2] ")
+    }
+}
+
+/// A tool with its own `help` subcommand.
+@derive(cli.Command)
+@cli.Command(name: "tool")
+pub struct Tool {
+    cmd: ToolCmd,
+}
+
+@derive(cli.Command)
+pub enum ToolCmd {
+    /// Explain a topic
+    Help {
+        @cli.Command(positional: true)
+        topic: Option<str>,
+    },
+    /// Build it
+    Build,
+    /// What runs with no subcommand
+    @cli.Command(root: true)
+    Idle {
+        @cli.Command(help: "Stay quiet")
+        calm: bool,
+    },
+}
+
+priv fn tool(config: clot.Config, line: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    provide { std.sys.Env.Fixed(env_of([("TOOL_CALM", "1")])) } {
+        try {
+            match clot.parse_from<Tool>(config, words(line))?.cmd {
+                .Help { topic } => "help(${topic ?? "-"})",
+                .Build => "build",
+                .Idle { calm } => "idle(calm=$calm)",
+            }
+        } catch {
+            cli.Usage { message, code, .. } => "[$code] $message",
+        }
+    }
+}
+
+test "a program's own help subcommand and default subcommand keep working" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        assert tool(clot.Config {}, "help topics") == "help(topics)"
+        assert tool(clot.Config {}, "build") == "build"
+        assert tool(clot.Config {}, "") == "idle(calm=false)"
+        assert tool(clot.Config { env_prefix: .Some("TOOL") }, "") == "idle(calm=true)"
+        assert tool(clot.Config { infer_subcommands: true }, "bu") == "build"
+    }
+}
+
+test "words after -- are operands, and fallbacks go before it" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let got: str = outcome(prefixed(), "push -- --force", [("DEPLOY_PUSH_FORCE", "1")])
+        assert got.ends_with("push(force=true,--force)")
+        assert outcome(prefixed(), "push -- -z", [("DEPLOY_ZONE", "eu")]).starts_with("zone=eu ")
+    }
+}
+
+test "help when the line is empty" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        assert outcome(clot.Config { help_if_empty: true }, "", []) == outcome(clot.Config {}, "--help", [])
+    }
+}
+
+test "unique subcommand prefixes" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let config: clot.Config = clot.Config { infer_subcommands: true }
+        assert outcome(config, "pu t", []).ends_with("push(force=false,t)")
+        assert outcome(config, "st", []).ends_with(" status")
+        assert outcome(clot.Config {}, "pu t", []).starts_with("[2] ")
+    }
+}
+
+test "required unless" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let config: clot.Config = clot.Config { env_prefix: .Some("DEPLOY"), rules: [clot.Rule.RequiredUnless { field: "zone", unless: ["all"] }] }
+        let got: str = outcome(config, "status", [])
+        assert got.starts_with("[2] error: the following required arguments were not provided:") && got.contains("--zone <NAME>")
+        assert outcome(config, "--all status", []).ends_with(" status")
+        assert outcome(config, "status", [("DEPLOY_ALL", "1")]).ends_with(" status")
+        assert outcome(config, "status", [("DEPLOY_ZONE", "eu")]).starts_with("zone=eu ")
+    }
+}
+
+test "required if" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let config: clot.Config = clot.Config { rules: [clot.Rule.RequiredIf { field: "token", other: "push.force" }] }
+        assert outcome(config, "push --force t", []).contains("--token <TOKEN>")
+        assert outcome(config, "--token s push --force t", []).ends_with("push(force=true,t)")
+        assert outcome(config, "push t", []).ends_with("push(force=false,t)")
+        let eq: clot.Config = clot.Config { rules: [clot.Rule.RequiredIf { field: "token", other: "zone", equals: .Some("prod") }] }
+        assert outcome(eq, "-z prod status", []).starts_with("[2] ")
+        assert outcome(eq, "-z dev status", []).ends_with(" status")
+    }
+}
+
+test "default if" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let config: clot.Config = clot.Config {
+            env_prefix: .Some("DEPLOY"),
+            rules: [
+                clot.Rule.DefaultIf { field: "zone", other: "all", value: "global" },
+                clot.Rule.DefaultIf { field: "port", other: "zone", equals: .Some("prod"), value: "443" },
+            ],
+        }
+        assert outcome(config, "--all status", []).starts_with("zone=global ")
+        assert outcome(config, "-z eu --all status", []).starts_with("zone=eu ")
+        assert outcome(config, "--all status", [("DEPLOY_ZONE", "env")]).starts_with("zone=env ")
+        assert outcome(config, "status", []).starts_with("zone=- ")
+        assert outcome(config, "-z prod status", []).contains(" port=443 ")
+        assert outcome(config, "-z prod --port 1 status", []).contains(" port=1 ")
+        assert origins_of(config, "--all status", []).contains("zone=Source.Default;")
+    }
+}
+
+test "--config names the config file" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.write_text("deploy.toml", "zone = \"default\"\n")?
+        std.sys.write_text("other.toml", "zone = \"other\"\n")?
+        std.sys.write_text("third.toml", "zone = \"third\"\n")?
+        assert outcome(files(), "status", []).starts_with("zone=default ")
+        assert outcome(files(), "--config other.toml status", []).starts_with("zone=other ")
+        assert outcome(files(), "status --config=other.toml", []).starts_with("zone=other ")
+        assert outcome(files(), "--config other.toml status", [("DEPLOY_CONFIG", "third.toml")]).starts_with("zone=other ")
+        assert outcome(files(), "--config nope.toml status", []).starts_with("[2] error: cannot read configuration")
+        let page: str = outcome(files(), "--help", [])
+        assert page.contains("--config <FILE>") && page.contains("[env: DEPLOY_CONFIG]") && page.contains("[default: deploy.toml]")
+        assert !origins_of(files(), "status", []).contains("config=")
+    }
+}
+
+test "a secret's value never reaches an error" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let config: clot.Config = clot.Config { env_prefix: .Some("DEPLOY"), secrets: ["port", "all", "token"] }
+        let env: str = outcome(config, "status", [("DEPLOY_PORT", "hunter2")])
+        assert env.contains("<redacted>") && !env.contains("hunter2")
+        let typed: str = outcome(config, "--port hunter2 status", [])
+        assert typed.starts_with("[2] ") && typed.contains("<redacted>") && !typed.contains("hunter2")
+        let flag: str = outcome(config, "--all=hunter2 status", [])
+        assert flag.starts_with("[2] ") && !flag.contains("hunter2")
+        let bad: str = outcome(config, "status", [("DEPLOY_ALL", "hunter2")])
+        assert bad.starts_with("[2] ") && !bad.contains("hunter2")
+        assert outcome(config, "--token hunter2 status", []).contains("token=hunter2 ")
+    }
+}
+
+/// Prints files, keeping each operand's bytes.
+@derive(cli.Command)
+@cli.Command(name: "cat")
+pub struct Cat {
+    @cli.Command(help: "Number lines")
+    number: bool,
+    @cli.Command(positional: true)
+    files: Vec<cli.RawOperand>,
+}
+
+test "operands keep their bytes when clot rewrites the line" {
+    provide { std.sys.MemFs, std.sys.SystemStdio, std.sys.Env.Fixed(env_of([("CAT_NUMBER", "1")])) } {
+        let odd: std.bytes.Bytes = std.bytes.Bytes.from_vec([97u8, 255u8, 98u8])
+        let replaced: std.bytes.Bytes = bytes_of("c\u{FFFD}d")
+        let c: Cat = provide { Argv([odd.clone(), replaced.clone()]) } { clot.parse<Cat>(clot.Config { env_prefix: .Some("CAT") })? }
+        assert c.number
+        assert c.files == [
+            cli.RawOperand { path: std.path.OsPath.from_owned_bytes(odd) },
+            cli.RawOperand { path: std.path.OsPath.from_owned_bytes(replaced) },
+        ]
+    }
+}
+
+test "run hands the value to the body and reports usage errors" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture, Argv([bytes_of("status")]) } {
+            assert clot.run<Deploy>(clot.Config {}) { d => if d.cmd is .Status { 7u8 } else { 1u8 } } == 7
+        }
+        provide { std.sys.Stdio.Capture, Argv([bytes_of("--bogus")]) } {
+            assert clot.run<Deploy>(clot.Config {}) { _ => 0u8 } == 2
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("--bogus")
+        }
+        provide { std.sys.Stdio.Capture, Argv([bytes_of("plugin"), bytes_of("x")]) } {
+            let config: clot.Config = clot.Config { name: .Some("clot-test-no-such"), external_subcommands: true }
+            assert clot.run<Deploy>(config) { _ => 0u8 } == 2
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("plugin")
+        }
+    }
+}
+
+test "only a plain top-level word can name an external subcommand" {
+    let b: clot.Spec = clot.spec<Deploy>(clot.Config {})
+    assert scan(clot.Config {}, b, ["-z", "eu", "plugin", "a"]).stray == .Some(2)
+    assert scan(clot.Config {}, b, ["push", "plugin"]).stray == .None
+    assert scan(clot.Config {}, b, ["status"]).stray == .None
+    assert plugin_name("sync-all_2") && !plugin_name("../x") && !plugin_name("a/b") && !plugin_name("-x")
+}

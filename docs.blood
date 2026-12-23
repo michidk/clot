@@ -1,0 +1,179 @@
+namespace clot
+
+/// One generated man page: `deploy`, `deploy-push`, and the roff text for `<name>.1`.
+@derive(std.Eq, std.Show)
+pub struct Page {
+    pub name: str,
+    pub text: str,
+}
+
+/// A man page for every visible command of `T` (clap_mangen): NAME, SYNOPSIS, DESCRIPTION,
+/// OPTIONS, COMMANDS, ENVIRONMENT, EXAMPLES and VERSION, from the same spec help reads.
+pub fn man_pages<T: cli.Command>(config: clot.Config) -> Vec<clot.Page> {
+    let b: clot.Spec = clot.spec<T>(config)
+    let out: Vec<clot.Page> = []
+    for c in 0..b.ids.len() {
+        if !documented(b, c) { continue }
+        out.push(clot.Page { name: page_name(b, c), text: man(config, b, c) })
+    }
+    out
+}
+
+/// A markdown reference for `T` and all its visible subcommands (clap-markdown).
+pub fn markdown<T: cli.Command>(config: clot.Config) -> str {
+    let b: clot.Spec = clot.spec<T>(config)
+    let out: str = ""
+    for c in 0..b.ids.len() {
+        if !documented(b, c) { continue }
+        if out.len() > 0 { out.push("\n") }
+        out.push(md(config, b, c))
+    }
+    out
+}
+
+/// Whether command index `c` gets docs: not hidden, not a default action, not clot's `help`.
+priv fn documented(b: clot.Spec, c: u64) -> bool {
+    let cmd: cli.Cmd = b.spec.cmds[c].clone()
+    !cmd.hidden && !cmd.is_default && !(c > 0 && cmd.name == "help" && is_clot_help(b, cmd.parent))
+}
+
+/// `deploy push`: the program's name and the subcommand path.
+priv fn full_name(b: clot.Spec, cmd: u64) -> str {
+    let parts: Vec<str> = [b.spec.cmds[0].name.clone()]
+    for p in cmd_path(b.spec, cmd) { parts.push(p.clone()) }
+    std.text.join(parts, " ")
+}
+
+priv fn page_name(b: clot.Spec, cmd: u64) -> str {
+    std.text.replace_ascii_byte(full_name(b, cmd), ' ', '-')
+}
+
+/// The usage line without its `Usage: ` prefix.
+priv fn synopsis(b: clot.Spec, cmd: u64) -> str {
+    let u: str = cli.usage(b.spec, b.ids[cmd])
+    if u.starts_with("Usage: ") { u[7..u.len()].clone() } else { u }
+}
+
+/// The visible arguments of command index `cmd`.
+priv fn args_of(b: clot.Spec, cmd: u64) -> Vec<cli.Arg> {
+    let out: Vec<cli.Arg> = []
+    for a in b.spec.args {
+        if a.cmd == cmd && !a.hidden { out.push(a.clone()) }
+    }
+    out
+}
+
+/// The visible subcommands of command index `cmd`.
+priv fn children_of(b: clot.Spec, cmd: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 1..b.spec.cmds.len() {
+        if b.spec.cmds[i].parent == cmd && i != cmd && documented(b, i) { out.push(i) }
+    }
+    out
+}
+
+/// What help prints in brackets after an argument: its env name, default and choices.
+priv fn facts(a: cli.Arg) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.opts.env.len() > 0 { out.push("env: ${a.opts.env}") }
+    if a.default is .Some(d) {
+        if d.len() > 0 && !(a.form is .Flag { .. }) { out.push("default: $d") }
+    }
+    if a.choices.len() > 0 { out.push("possible values: ${std.text.join(a.choices, ", ")}") }
+    out
+}
+
+/// Escapes text for roff: backslashes, dashes, and a leading `.` or `'`.
+priv fn roff(text: str) -> str {
+    let out: str = text.replace("\\", "\\e").replace("-", "\\-")
+    if out.starts_with(".") || out.starts_with("'") { "\\&$out" } else { out }
+}
+
+priv fn man(cfg: clot.Config, b: clot.Spec, cmd: u64) -> str {
+    let version: str = b.spec.version.clone()
+    let about: str = b.spec.cmds[cmd].help.clone()
+    let out: str = ".TH ${std.text.ascii_upper_str(page_name(b, cmd))} 1 \"\" \"${b.spec.cmds[0].name} $version\"\n"
+    out.push(".SH NAME\n${roff(page_name(b, cmd))}")
+    if about.len() > 0 { out.push(" \\- ${roff(first_line(about))}") }
+    out.push("\n.SH SYNOPSIS\n${roff(synopsis(b, cmd))}\n")
+    if about.len() > 0 { out.push(".SH DESCRIPTION\n${roff(about)}\n") }
+    let args: Vec<cli.Arg> = args_of(b, cmd)
+    if args.len() > 0 {
+        out.push(".SH OPTIONS\n")
+        for a in args {
+            out.push(".TP\n\\fB${roff(spelling(a))}\\fR\n")
+            let text: str = a.help.clone()
+            let f: Vec<str> = facts(a)
+            if f.len() > 0 { text.push(if text.len() > 0 { " [" } else { "[" }); text.push(std.text.join(f, "] [")); text.push("]") }
+            if text.len() > 0 { out.push("${roff(text)}\n") }
+        }
+    }
+    let kids: Vec<u64> = children_of(b, cmd)
+    if kids.len() > 0 {
+        out.push(".SH COMMANDS\n")
+        for k in kids {
+            out.push(".TP\n\\fB${roff(b.spec.cmds[k].name)}\\fR\n${roff(first_line(b.spec.cmds[k].help))}\n")
+            out.push("See \\fB${roff(page_name(b, k))}\\fR(1).\n")
+        }
+    }
+    let envs: str = ""
+    for a in args {
+        if a.opts.env.len() > 0 { envs.push(".TP\n.B ${roff(a.opts.env)}\nSets \\fB${roff(long_or_name(a))}\\fR.\n") }
+    }
+    if envs.len() > 0 { out.push(".SH ENVIRONMENT\n$envs") }
+    let ex: Vec<clot.Example> = examples_of(cfg, b, cmd)
+    if ex.len() > 0 {
+        out.push(".SH EXAMPLES\n")
+        for e in ex {
+            out.push(".TP\n.B ${roff(e.line)}\n")
+            if e.about.len() > 0 { out.push("${roff(e.about)}\n") }
+        }
+    }
+    if version.len() > 0 { out.push(".SH VERSION\n${roff(version)}\n") }
+    out
+}
+
+priv fn md(cfg: clot.Config, b: clot.Spec, cmd: u64) -> str {
+    let hashes: str = if cmd == 0 { "#" } else { "##" }
+    let out: str = "$hashes `${full_name(b, cmd)}`\n\n"
+    let about: str = b.spec.cmds[cmd].help.clone()
+    if about.len() > 0 { out.push("${about.trim()}\n\n") }
+    out.push("```text\n${cli.usage(b.spec, b.ids[cmd])}\n```\n")
+    let kids: Vec<u64> = children_of(b, cmd)
+    if kids.len() > 0 {
+        out.push("\n**Commands:**\n\n")
+        for k in kids {
+            out.push("- `${b.spec.cmds[k].name}`: ${first_line(b.spec.cmds[k].help)}\n")
+        }
+    }
+    let args: Vec<cli.Arg> = args_of(b, cmd)
+    if args.len() > 0 {
+        out.push("\n**Options:**\n\n")
+        for a in args {
+            out.push("- `${spelling(a)}`")
+            if a.help.len() > 0 { out.push(": ${first_line(a.help)}") }
+            for f in facts(a) { out.push(" (${f})") }
+            out.push("\n")
+        }
+    }
+    let ex: Vec<clot.Example> = examples_of(cfg, b, cmd)
+    if ex.len() > 0 {
+        out.push("\n**Examples:**\n\n")
+        for e in ex {
+            if e.about.len() > 0 { out.push("${e.about}:\n\n") }
+            out.push("```sh\n${e.line}\n```\n\n")
+        }
+    }
+    out
+}
+
+priv fn first_line(text: str) -> str {
+    match (try text.find("\n")).ok() {
+        .Some(at) => text[0..at].clone(),
+        .None => text.clone(),
+    }
+}
+
+priv fn long_or_name(a: cli.Arg) -> str {
+    long_of(a) ?? "<${value_name(a)}>"
+}

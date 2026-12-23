@@ -1,0 +1,23 @@
+namespace clot
+
+/// Reads all of the file `op` names, or standard input when it is `-` (and not after `--`),
+/// like clio's `Input`. Take the operand as a `cli.RawOperand` field so any path's bytes survive.
+pub fn read_input(op: cli.RawOperand) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if op.is_stdin() {
+        while std.sys.Stdio.read_in(mut out)? > 0 {}
+    } else {
+        std.sys.Fs.read_into_os(op.path, mut out)?
+    }
+    out
+}
+
+/// Writes `bytes` to the file `op` names, or to standard output when it is `-` (and not after
+/// `--`), like clio's `Output`.
+pub fn write_output(op: cli.RawOperand, bytes: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if op.is_stdin() {
+        std.sys.Stdio.write_out(bytes)?
+    } else {
+        std.sys.Fs.write_os(op.path, bytes)?
+    }
+}

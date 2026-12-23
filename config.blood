@@ -1,0 +1,99 @@
+/// clot: the clap ecosystem for Blood's `std.cli`. A `@derive(cli.Command)` type keeps its
+/// parser, help and errors; clot adds env, `.env` and config-file fallbacks, rules `std.cli`
+/// can't state, help extras (a `help` subcommand, color, examples, terminal width), external
+/// subcommands, man pages and markdown docs.
+namespace clot
+
+/// What clot adds to a `@derive(cli.Command)` type. Every field is off by default, so
+/// `clot.Config {}` parses like `cli.run`, plus a `help` subcommand.
+pub struct Config {
+    /// Program name in usage lines; `.None` uses the executable's name under [[clot.run]], else the type's.
+    pub name: Option<str> = .None,
+    /// Gives every option and flag an env name: `<PREFIX>_<FIELD>`, or `<PREFIX>_<SUB>_<FIELD>`
+    /// in a subcommand. An explicit `@cli.Command(env: ..)` keeps its own name.
+    pub env_prefix: Option<str> = .None,
+    /// A `.env` file read below the real environment; a missing file is skipped.
+    pub dotenv: Option<str> = .None,
+    /// A TOML file read below `.env` (`zone = "eu"`, `[push] force = true`). Adds a root
+    /// `--config <FILE>` option; it, then `<PREFIX>_CONFIG`, override the path. A missing file is skipped.
+    pub config: Option<str> = .None,
+    /// Fields (`token`, `push.key`) whose values never appear in error messages.
+    pub secrets: Vec<str> = [],
+    /// Fields that get no automatic env name.
+    pub no_env: Vec<str> = [],
+    /// Requirements and conditional defaults checked after parsing.
+    pub rules: Vec<clot.Rule> = [],
+    /// Example command lines, listed under `Examples:` in help, man pages and markdown.
+    pub examples: Vec<clot.Example> = [],
+    /// Adds `help [COMMAND]...` to every command that has subcommands.
+    pub help_command: bool = true,
+    /// Prints help instead of parsing when the command line is empty.
+    pub help_if_empty: bool = false,
+    /// Accepts any unique prefix of a subcommand's name (`pu` for `push`).
+    pub infer_subcommands: bool = false,
+    /// Under [[clot.run]], runs `<name>-<word>` from `PATH` for a top-level word that names no
+    /// subcommand, with the rest of the line (git-style plugins).
+    pub external_subcommands: bool = false,
+    /// Colors help; `Auto` follows `NO_COLOR`, `CLICOLOR_FORCE`, `TERM=dumb` and whether stdout is a terminal.
+    pub color: std.sys.ColorMode = std.sys.ColorMode.Auto,
+    /// Help wraps at this column; `.None` uses `$COLUMNS`, then the terminal width under [[clot.run]].
+    pub width: Option<u64> = .None,
+}
+
+/// A requirement or default `std.cli` can't state. Fields are named like
+/// [[clot.Config.secrets]]: `zone` on the root, `push.force` in a subcommand.
+@derive(std.Eq, std.Show)
+pub enum Rule {
+    /// `field` is required unless one of `unless` was given.
+    RequiredUnless { field: str, unless: Vec<str> },
+    /// `field` is required when `other` was given, or has the text `equals`.
+    RequiredIf { field: str, other: str, equals: Option<str> = .None },
+    /// `field` takes `value` when nothing else gave it one and `other` was given, or has the
+    /// text `equals` (clap's `default_value_if`).
+    DefaultIf { field: str, other: str, equals: Option<str> = .None, value: str },
+}
+
+/// One example command line for the command at `cmd`: `""` for the root, `"push"`, `"remote add"`.
+@derive(std.Eq, std.Show)
+pub struct Example {
+    pub cmd: str = "",
+    pub line: str,
+    pub about: str = "",
+}
+
+/// Where a field's value came from.
+@derive(std.Eq, std.Show)
+pub enum Source {
+    /// The command line.
+    Cli,
+    /// An environment variable.
+    Env { name: str },
+    /// The `.env` file.
+    DotEnv { name: str },
+    /// The config file, under `key`.
+    Config { key: str },
+    /// Nowhere: the field's own default, or a [[clot.Rule.DefaultIf]].
+    Default,
+}
+
+/// One field of the chosen commands and where its value came from.
+@derive(std.Eq, std.Show)
+pub struct Origin {
+    pub field: str,
+    pub source: clot.Source,
+}
+
+/// `-v` / `-q` counts for a command: add `verbosity: clot.Verbosity` to it (like
+/// clap-verbosity-flag). Both also read from env and config like any other count.
+@derive(cli.Command, Copy)
+pub struct Verbosity {
+    @cli.Command(short: "v", count: true, help: "More output (repeatable)")
+    pub verbose: u8,
+    @cli.Command(short: "q", count: true, help: "Less output (repeatable)")
+    pub quiet: u8,
+}
+
+/// `verbose - quiet`: 0 is the default level, above is chattier, below is quieter.
+pub fn Verbosity.level(v: clot.Verbosity) -> i64 {
+    v.verbose.to_i64() - v.quiet.to_i64()
+}

@@ -1,0 +1,119 @@
+namespace clot
+
+/// How help is drawn: whether to color it, and the column it wraps at (`.None` keeps the spec's).
+@derive(Copy)
+priv struct Style {
+    priv color: bool,
+    priv width: Option<u64>,
+}
+
+priv fn style_of(cfg: clot.Config) -> Style needs { std.sys.Env, std.sys.Stdio } {
+    let color: bool = match cfg.color {
+        std.sys.ColorMode.Never => false,
+        std.sys.ColorMode.Always => true,
+        std.sys.ColorMode.Auto => auto_color(),
+    }
+    let width: Option<u64> = match cfg.width {
+        .Some(w) => .Some(w),
+        .None => (try std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "")).ok(),
+    }
+    Style { color, width }
+}
+
+/// The usual terminal conventions; `std.sys.ColorMode.is_enabled` needs FFI, this needs none.
+priv fn auto_color() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var_non_empty("NO_COLOR") is .Some(_) { return false }
+    let force: str = std.sys.Env.var("CLICOLOR_FORCE") ?? std.sys.Env.var("FORCE_COLOR") ?? ""
+    if force.len() > 0 && force != "0" { return true }
+    if (std.sys.Env.var("TERM") ?? "") == "dumb" || (std.sys.Env.var("CLICOLOR") ?? "") == "0" { return false }
+    std.sys.Stdio.is_tty(1)
+}
+
+/// The help page for command index `cmd`: `std.cli`'s own page, plus the command's examples,
+/// colored when `st` says so.
+priv fn help_page(cfg: clot.Config, b: clot.Spec, cmd: u64, level: cli.HelpLevel, st: Style) -> cli.Usage {
+    let page: str = cli.help(b.spec, b.ids[cmd], level)
+    let examples: str = examples_text(cfg, b, cmd)
+    if st.color {
+        // Example lines are commands, not option rows, so only their heading is styled.
+        page = paint(page)
+        examples = examples.replace("\nExamples:\n", "\n${HEAD}Examples:${RESET}\n")
+    }
+    page.push(examples)
+    cli.Usage {
+        message: page,
+        usage: cli.usage(b.spec, b.ids[cmd]),
+        code: 0,
+        kind: cli.UsageKind.Help { level },
+    }
+}
+
+/// The examples for command index `cmd`.
+priv fn examples_of(cfg: clot.Config, b: clot.Spec, cmd: u64) -> Vec<clot.Example> {
+    let path: str = std.text.join(cmd_path(b.spec, cmd), " ")
+    let out: Vec<clot.Example> = []
+    for e in cfg.examples {
+        if e.cmd == path { out.push(e.clone()) }
+    }
+    out
+}
+
+/// `\nExamples:\n  line\n      about\n`, or `""` with none.
+priv fn examples_text(cfg: clot.Config, b: clot.Spec, cmd: u64) -> str {
+    let list: Vec<clot.Example> = examples_of(cfg, b, cmd)
+    if list.len() == 0 { return "" }
+    let out: str = "\nExamples:\n"
+    for e in list {
+        out.push("  ${e.line}\n")
+        if e.about.len() > 0 { out.push("          ${e.about}\n") }
+    }
+    out
+}
+
+priv const BOLD: str = "\u{1b}[1m"
+priv const HEAD: str = "\u{1b}[1;4m"
+priv const RESET: str = "\u{1b}[0m"
+
+/// Colors a help page the way clap does: headings bold and underlined, the flags and command
+/// names of each row bold, `<PLACEHOLDERS>` and prose plain.
+priv fn paint(page: str) -> str {
+    let out: str = ""
+    for line in page.split("\n") {
+        if out.len() > 0 { out.push("\n") }
+        out.push(paint_line(line))
+    }
+    out
+}
+
+priv fn paint_line(line: str) -> str {
+    if line.starts_with("Usage: ") {
+        return "${HEAD}Usage:${RESET} ${line[7..line.len()]}"
+    }
+    if line.len() > 0 && line.byte(0) != ' ' && line.ends_with(":") {
+        return "$HEAD$line$RESET"
+    }
+    // A row starts at indent 2 (`  push`, `  -z, --zone`) or, without a short flag, up to 6
+    // (`      --all`); deeper or non-dash lines are wrapped prose.
+    let indent: u64 = 0
+    while indent < line.len() && line.byte(indent) == ' ' { indent += 1 }
+    if indent == line.len() || indent < 2 || indent > 6 || (indent > 2 && line.byte(indent) != '-') {
+        return line.clone()
+    }
+    let end: u64 = (try line.find_from("  ", indent)).ok() ?? line.len()
+    let out: str = line[0..indent].clone()
+    let left: str = line[indent..end].clone()
+    let first: bool = true
+    for word in left.split(" ") {
+        if !first { out.push(" ") }
+        first = false
+        if word.starts_with("<") || word.starts_with("[") || word.len() == 0 {
+            out.push(word)
+        } else if word.ends_with(",") {
+            out.push("$BOLD${word[0..word.len() - 1]}$RESET,")
+        } else {
+            out.push("$BOLD$word$RESET")
+        }
+    }
+    out.push(line[end..line.len()])
+    out
+}

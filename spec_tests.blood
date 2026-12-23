@@ -1,0 +1,131 @@
+namespace clot
+
+test "help matches std.cli byte for byte without extras" {
+    let mine: clot.Spec = clot.spec<Deploy>(clot.Config { help_command: false })
+    let theirs: cli.Spec = cli.describe<Deploy>("")
+    for level in [cli.HelpLevel.Short, cli.HelpLevel.Long, cli.HelpLevel.All] {
+        assert cli.help(mine.spec, cli.ROOT_CMD, level) == cli.help(theirs, cli.ROOT_CMD, level)
+        let push: cli.CmdId = mine.spec.find_child(cli.ROOT_CMD, "push") ?? cli.ROOT_CMD
+        let push2: cli.CmdId = theirs.find_child(cli.ROOT_CMD, "push") ?? cli.ROOT_CMD
+        assert cli.help(mine.spec, push, level) == cli.help(theirs, push2, level)
+    }
+    assert cli.complete(mine.spec, cli.Shell.Fish) == cli.complete(theirs, cli.Shell.Fish)
+}
+
+/// Every knob `std.cli`'s builders take, so a field a release adds to `Arg`, `Cmd` or `ArgForm`
+/// that `rebuild` drops shows up as a difference.
+priv fn rich() -> (cli.Spec, Vec<cli.CmdId>) {
+    let s: cli.Spec = cli.root("rich", "Every knob std.cli has.")
+    s = cli.with_version(s, "0.1.0")
+    s = cli.with_after_help(s, "See the manual.")
+    let run: cli.CmdId = cli.sub_aliased(mut s, cli.ROOT_CMD, "run", ["r"], "Run things")
+    let hidden: cli.CmdId = cli.sub(mut s, cli.ROOT_CMD, "secret", "Not listed")
+    cli.hide(mut s, hidden)
+    let dry: cli.CmdId = cli.default_sub(mut s, run, "Run without a target")
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "verbose", cli.Kind.Flag, cli.Attrs {
+        role: cli.ArgRole.Count { short: "v", long: "verbose" }, help: "Louder",
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "color", cli.Kind.Flag, cli.Attrs {
+        role: cli.ArgRole.Flag { long: "color", aliases: ["colour"], negatable: true, default: .Some("true") }, help: "Color output",
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "knob", cli.Kind.Flag, cli.Attrs { role: cli.ArgRole.Flag { long: "knob" }, hidden: true })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "port", cli.Kind.One, cli.Attrs {
+        role: cli.ArgRole.Option { short: "p", long: "port", value_name: "PORT", default: .Some("8080") },
+        help: "Port to bind", section: "Network",
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "mode", cli.Kind.One, cli.Attrs {
+        role: cli.ArgRole.Option { long: "mode", last_wins: true }, help: "How to run\n\nFast skips the checks.",
+        short_help: false, choices: ["fast", "slow"],
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "pair", cli.Kind.Many, cli.Attrs {
+        role: cli.ArgRole.Option { long: "pair", arity: 2, value_name: "KEY VALUE" }, help: "Set a pair",
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "tags", cli.Kind.Many, cli.Attrs {
+        role: cli.ArgRole.Option { long: "tags" }, opts: cli.ArgOptions { delimiter: "," },
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "input", cli.Kind.One, cli.Attrs { role: cli.ArgRole.Option { long: "input" }, complete: "files" })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "home", cli.Kind.One, cli.Attrs {
+        role: cli.ArgRole.Option { long: "home" }, opts: cli.ArgOptions { env: "RICH_HOME" },
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "loud", cli.Kind.Flag, cli.Attrs {
+        role: cli.ArgRole.Flag { long: "loud" }, opts: cli.ArgOptions { conflicts: ["quiet"] },
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "quiet", cli.Kind.Flag, cli.Attrs {
+        role: cli.ArgRole.Flag { long: "quiet" }, opts: cli.ArgOptions { require: ["input"] },
+    })
+    let _ = cli.arg(mut s, run, "args", cli.Kind.Many, cli.Attrs { role: cli.ArgRole.Positional { value_name: "ARG" } })
+    let _ = cli.arg(mut s, dry, "dry", cli.Kind.Flag, cli.Attrs { role: cli.ArgRole.Flag { long: "dry" } })
+    (s, [cli.ROOT_CMD, run, hidden, dry])
+}
+
+/// What `line` matched under `s`: each argument's hits and texts and the chosen path, or the error.
+priv fn fingerprint(s: cli.Spec, ids: Vec<cli.CmdId>, line: str) -> str {
+    let m: cli.Matches = try { cli.matches(s.clone(), words(line))? } catch { cli.Usage { message, .. } => return message }
+    let out: str = ""
+    for a in s.args {
+        out.push("${a.field}:${cli.count_hits(m, ids[a.cmd], a.field)}:${std.text.join(cli.texts(m, ids[a.cmd], a.field), ",")};")
+    }
+    for id in ids { out.push(">${cli.chosen(m, id).id}") }
+    out
+}
+
+test "a rebuilt spec parses and documents like the original" {
+    let (src, theirs): (cli.Spec, Vec<cli.CmdId>) = rich()
+    let b: clot.Spec = rebuild(clot.Config { help_command: false }, src)
+    for i in 0..theirs.len() {
+        for level in [cli.HelpLevel.Short, cli.HelpLevel.Long, cli.HelpLevel.All] {
+            assert cli.help(b.spec, b.ids[i], level) == cli.help(src, theirs[i], level)
+        }
+        assert cli.usage(b.spec, b.ids[i]) == cli.usage(src, theirs[i])
+    }
+    for shell in [cli.Shell.Bash, cli.Shell.Zsh, cli.Shell.Fish] {
+        assert cli.complete(b.spec, shell) == cli.complete(src, shell)
+    }
+    for line in [
+        "-vvv --colour -p 9 --mode fast --mode slow --pair a b --tags x,y --input f run one two",
+        "--no-color --knob r",
+        "run --dry",
+        "--home h secret",
+        "--loud --quiet --input f",
+        "--quiet",
+        "--mode medium",
+    ] {
+        assert fingerprint(b.spec, b.ids, line) == fingerprint(src, theirs, line)
+    }
+}
+
+@derive(cli.Command, Copy)
+@cli.Command(name: "clash")
+pub struct Clash {
+    push_force: bool,
+    cmd: ClashCmd,
+}
+
+@derive(cli.Command, Copy)
+pub enum ClashCmd {
+    Push { force: bool },
+}
+
+test "a config naming what doesn't exist is refused" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let wrong: Vec<clot.Config> = [
+            clot.Config { secrets: ["tokn"] },
+            clot.Config { no_env: ["push.forse"] },
+            clot.Config { rules: [clot.Rule.RequiredUnless { field: "zone", unless: ["al"] }] },
+            clot.Config { rules: [clot.Rule.DefaultIf { field: "zone", other: "nope", value: "x" }] },
+            clot.Config { examples: [clot.Example { cmd: "pusj", line: "deploy pusj" }] },
+        ]
+        for config in wrong { assert outcome(config, "status", []).starts_with("[2] error: clot.Config: ") }
+        assert outcome(clot.Config { secrets: ["tokn"] }, "status", []) == "[2] error: clot.Config: secrets names no field 'tokn'"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let got: str = try {
+                let _ = clot.parse_from<Clash>(clot.Config { env_prefix: .Some("CLASH") }, ["push"])?
+                "parsed"
+            } catch {
+                cli.Usage { message, .. } => message,
+            }
+            assert got == "error: clot.Config: env name CLASH_PUSH_FORCE is used by both 'push_force' and 'push.force'"
+            let _ = clot.parse_from<Clash>(clot.Config { env_prefix: .Some("CLASH"), no_env: ["push_force"] }, ["push"])?
+        }
+    }
+}

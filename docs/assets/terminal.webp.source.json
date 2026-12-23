@@ -1,0 +1,9 @@
+{
+  "output": "terminal.webp",
+  "sha256": "6bbd64efcba1f245d2728e9e08cffc5d2c69e4ccdc9bcfae04cb7673d58c057e",
+  "source": "real output of a demo program built with clot.run (the README example plus tags and examples, Blood 0.0.19): `CLICOLOR_FORCE=1 COLUMNS=100 deploy help push` and `DEPLOY_ALL=maybe deploy status`; ANSI bold/underline mapped to HTML spans, JetBrains Mono",
+  "transformations": [
+    "headless Chrome screenshot at 2x (chromedp/headless-shell)",
+    "ImageMagick resize to 1600 px wide, WebP quality 90"
+  ]
+}

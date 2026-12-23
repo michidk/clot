@@ -1,0 +1,15 @@
+namespace clot
+
+test "verbosity level" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        assert outcome(clot.Config {}, "-vvv -q status", []).contains(" v=2 ")
+        assert outcome(prefixed(), "status", [("DEPLOY_QUIET", "1")]).contains(" v=-1 ")
+    }
+}
+
+test "readme: env fills the zone" {
+    provide { std.sys.MemFs, std.sys.SystemStdio, std.sys.Env.Fixed(std.sys.EnvMap.from([("DEPLOY_ZONE", "eu")])?) } {
+        let d: Deploy = clot.parse_from<Deploy>(clot.Config { env_prefix: .Some("DEPLOY") }, ["status"])?
+        assert d.zone == .Some("eu")
+    }
+}

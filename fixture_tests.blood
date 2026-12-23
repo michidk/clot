@@ -1,0 +1,89 @@
+namespace clot
+
+/// Ship builds.
+@derive(cli.Command)
+@cli.Command(name: "deploy", version: "1.2.0")
+pub struct Deploy {
+    verbosity: clot.Verbosity,
+    @cli.Command(short: "z", help: "Target zone", value_name: "NAME")
+    zone: Option<str>,
+    @cli.Command(help: "Every zone")
+    all: bool,
+    @cli.Command(help: "API token")
+    token: Option<str>,
+    @cli.Command(help: "Extra tags")
+    tags: Vec<str>,
+    @cli.Command(help: "Port", default: "80")
+    port: u16,
+    cmd: DeployCmd,
+}
+
+@derive(cli.Command)
+pub enum DeployCmd {
+    /// Push a build
+    Push {
+        @cli.Command(help: "Force it")
+        force: bool,
+        @cli.Command(positional: true, help: "Where")
+        target: str,
+    },
+    /// Show status
+    Status,
+}
+
+priv fn show_deploy(d: Deploy) -> str {
+    let cmd: str = match d.cmd {
+        .Push { force, target } => "push(force=$force,$target)",
+        .Status => "status",
+    }
+    "zone=${d.zone ?? "-"} all=${d.all} token=${d.token ?? "-"} tags=${std.text.join(d.tags, "|")} port=${d.port} v=${d.verbosity.level()} $cmd"
+}
+
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.split(" ") { if w.len() > 0 { out.push(w.clone()) } }
+    out
+}
+
+priv fn env_of(vars: Vec<(str, str)>) -> std.sys.EnvMap {
+    try { std.sys.EnvMap.from(vars)? } catch { std.Malformed { .. } => std.sys.EnvMap.empty() }
+}
+
+/// What `deploy <line>` parses to under `config` with environment `vars`, or `[code] message`.
+priv fn outcome(config: clot.Config, line: str, vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    provide { std.sys.Env.Fixed(env_of(vars)) } {
+        try {
+            show_deploy(clot.parse_from<Deploy>(config, words(line))?)
+        } catch {
+            cli.Usage { message, code, .. } => "[$code] $message",
+        }
+    }
+}
+
+priv fn prefixed() -> clot.Config { clot.Config { env_prefix: .Some("DEPLOY") } }
+
+priv fn files() -> clot.Config {
+    clot.Config { env_prefix: .Some("DEPLOY"), dotenv: .Some(".env"), config: .Some("deploy.toml") }
+}
+
+priv fn traced(config: clot.Config, args: Vec<str>) -> Vec<clot.Origin> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {
+    let raw: Vec<std.bytes.Bytes> = []
+    for a in args { raw.push(bytes_of(a)) }
+    provide { Argv(raw) } {
+        let (_d, list): (Deploy, Vec<clot.Origin>) = clot.parse_traced<Deploy>(config)?
+        list
+    }
+}
+
+/// `field=Source;` for every field `deploy <line>` sets, or the error message.
+priv fn origins_of(config: clot.Config, line: str, vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    provide { std.sys.Env.Fixed(env_of(vars)) } {
+        try {
+            let out: str = ""
+            for o in traced(config, words(line))? { out.push("${o.field}=${std.text.show(o.source)};") }
+            out
+        } catch {
+            cli.Usage { message, .. } => message,
+        }
+    }
+}

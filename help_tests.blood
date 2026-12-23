@@ -1,0 +1,43 @@
+namespace clot
+
+test "help lists every env name" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let page: str = outcome(prefixed(), "--help", [])
+        assert page.contains("[env: DEPLOY_ZONE]") && page.contains("[env: DEPLOY_VERBOSE]")
+        assert outcome(prefixed(), "push --help", []).contains("[env: DEPLOY_PUSH_FORCE]")
+    }
+}
+
+test "examples join help" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let config: clot.Config = clot.Config { examples: [clot.Example { cmd: "push", line: "deploy push --force eu", about: "Force a push" }] }
+        let page: str = outcome(config, "help push", [])
+        assert page.ends_with("\nExamples:\n  deploy push --force eu\n          Force a push\n")
+        assert !outcome(config, "--help", []).contains("Examples:")
+        let colored: str = outcome(clot.Config { examples: config.examples.clone(), color: std.sys.ColorMode.Always }, "help push", [])
+        assert colored.ends_with("\n\u{1b}[1;4mExamples:\u{1b}[0m\n  deploy push --force eu\n          Force a push\n")
+    }
+}
+
+test "color on demand, never by default off a terminal" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let page: str = outcome(clot.Config { color: std.sys.ColorMode.Always }, "--help", [])
+        assert page.contains("\u{1b}[1;4mUsage:\u{1b}[0m deploy")
+        assert page.contains("\u{1b}[1m-z\u{1b}[0m, \u{1b}[1m--zone\u{1b}[0m <NAME>")
+        assert page.contains("      \u{1b}[1m--all\u{1b}[0m ")
+        assert page.contains("  \u{1b}[1mpush\u{1b}[0m ")
+        let narrow: str = outcome(clot.Config { color: std.sys.ColorMode.Always, width: .Some(30) }, "--help", [])
+        assert !narrow.contains("\u{1b}[1mMore\u{1b}[0m")
+        assert !outcome(clot.Config {}, "--help", []).contains("\u{1b}")
+        assert outcome(clot.Config {}, "--help", [("CLICOLOR_FORCE", "1")]).contains("\u{1b}")
+        assert !outcome(clot.Config {}, "--help", [("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]).contains("\u{1b}")
+    }
+}
+
+test "help wraps at the width asked for" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let narrow: str = outcome(clot.Config { width: .Some(30) }, "--help", [])
+        assert narrow != outcome(clot.Config {}, "--help", [])
+        assert outcome(clot.Config {}, "--help", [("COLUMNS", "30")]) == narrow
+    }
+}

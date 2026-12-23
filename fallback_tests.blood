@@ -1,0 +1,108 @@
+namespace clot
+
+test "env fills options, flags, counts and lists" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let vars: Vec<(str, str)> = [
+            ("DEPLOY_ZONE", "eu"), ("DEPLOY_ALL", "yes"), ("DEPLOY_VERBOSE", "2"),
+            ("DEPLOY_TAGS", "a, b"), ("DEPLOY_PUSH_FORCE", "on"), ("DEPLOY_PORT", "8080"),
+        ]
+        assert outcome(prefixed(), "push t", vars) == "zone=eu all=true token=- tags=a|b port=8080 v=2 push(force=true,t)"
+    }
+}
+
+test "the command line beats env" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let vars: Vec<(str, str)> = [("DEPLOY_ZONE", "eu"), ("DEPLOY_TAGS", "a,b"), ("DEPLOY_VERBOSE", "3")]
+        assert outcome(prefixed(), "-vz us --tags x push t", vars) == "zone=us all=false token=- tags=x port=80 v=1 push(force=false,t)"
+    }
+}
+
+test "false and empty env values leave a field alone" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let vars: Vec<(str, str)> = [("DEPLOY_ALL", "off"), ("DEPLOY_ZONE", "")]
+        assert outcome(prefixed(), "status", vars) == "zone=- all=false token=- tags= port=80 v=0 status"
+    }
+}
+
+test "a bad env value names the variable" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let got: str = outcome(prefixed(), "status", [("DEPLOY_ALL", "maybe")])
+        assert got.starts_with("[2] error: invalid value 'maybe' for 'DEPLOY_ALL (environment)'")
+        let port: str = outcome(prefixed(), "status", [("DEPLOY_PORT", "http")])
+        assert port.starts_with("[2] error: invalid value 'http' for 'DEPLOY_PORT (environment)': expected a number\n")
+    }
+}
+
+test "no_env opts a field out" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        let config: clot.Config = clot.Config { env_prefix: .Some("DEPLOY"), no_env: ["zone"] }
+        assert outcome(config, "status", [("DEPLOY_ZONE", "eu")]).starts_with("zone=- ")
+    }
+}
+
+test "env beats .env beats the config file beats defaults" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.write_text(".env", "DEPLOY_ZONE=dot\n")?
+        std.sys.write_text("deploy.toml", "zone = \"cfg\"\nport = 8080\ntags = [\"x\", \"y\"]\n\n[push]\nforce = true\n")?
+        assert outcome(files(), "push t", []) == "zone=dot all=false token=- tags=x|y port=8080 v=0 push(force=true,t)"
+        assert outcome(files(), "push t", [("DEPLOY_ZONE", "env")]).starts_with("zone=env ")
+        assert outcome(files(), "-z cli push t", [("DEPLOY_ZONE", "env")]).starts_with("zone=cli ")
+        assert outcome(clot.Config { config: .Some("deploy.toml") }, "status", []).starts_with("zone=cfg ")
+    }
+}
+
+test "PREFIX_CONFIG points at another config file" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.write_text("other.toml", "zone = \"other\"\n")?
+        assert outcome(files(), "status", [("DEPLOY_CONFIG", "other.toml")]).starts_with("zone=other ")
+    }
+}
+
+test "missing files are fine, broken ones are refused" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        assert outcome(files(), "status", []).starts_with("zone=- ")
+        std.sys.write_text("deploy.toml", "zone = = \n")?
+        assert outcome(files(), "status", []).starts_with("[2] error: cannot read configuration")
+    }
+}
+
+test "origins say where each value came from" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        std.sys.write_text("deploy.toml", "port = 8080\n")?
+        let got: str = origins_of(files(), "-z us push t", [("DEPLOY_ALL", "1")])
+        assert got.contains("zone=Source.Cli;")
+        assert got.contains("all=Source.Env { name: DEPLOY_ALL };")
+        assert got.contains("port=Source.Config { key: port };")
+        assert got.contains("token=Source.Default;")
+        assert got.contains("push.target=Source.Cli;")
+    }
+}
+
+/// Flags that are on unless turned off.
+@derive(cli.Command, Copy)
+@cli.Command(name: "lamp")
+pub struct Lamp {
+    @cli.Command(negatable: true, default: "true", help: "Light on")
+    light: bool,
+    @cli.Command(help: "Fan")
+    fan: cli.Toggle,
+}
+
+priv fn lamp(vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    provide { std.sys.Env.Fixed(env_of(vars)) } {
+        try {
+            let l: Lamp = clot.parse_from<Lamp>(clot.Config { env_prefix: .Some("LAMP") }, [])?
+            "light=${l.light} fan=${l.fan.on}"
+        } catch {
+            cli.Usage { message, .. } => message,
+        }
+    }
+}
+
+test "false turns off a negatable flag and a toggle" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        assert lamp([]) == "light=true fan=false"
+        assert lamp([("LAMP_LIGHT", "false"), ("LAMP_FAN", "yes")]) == "light=false fan=true"
+        assert lamp([("LAMP_LIGHT", "on"), ("LAMP_FAN", "off")]) == "light=true fan=false"
+    }
+}
