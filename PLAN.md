@@ -1,7 +1,7 @@
 # clot: plan
 
-clot adds what Blood's `std.cli` leaves out, modelled on Rust's clap and its companion crates. Target: [anomalyco/blood](https://github.com/anomalyco/blood) `v0.0.19`.
-`std.cli` stays the parser; clot adds what it lacks.
+clot builds command lines that people and AI agents can both use, on Blood's `std.cli`. Target: [anomalyco/blood](https://github.com/anomalyco/blood) `v0.0.19`.
+`std.cli` stays the parser; clot adds what it lacks, modelled on Rust's clap and its companion crates and on agent-first CLI libraries such as incur.
 
 ## Where it stands (2026-12-23)
 
@@ -10,7 +10,7 @@ binary built with `clot.run` was exercised end to end, including a real `deploy-
 
 - **Names:** `clot.Config` and `clot.Spec`; unset settings are `Option`, not `""`/`0`.
 - **Fallbacks:** env (prefix, `yes/no/on/off`, counts, comma lists), `.env`, TOML via `--config <FILE>` >
-  `<PREFIX>_CONFIG` > `Config.config`, then `Rule.DefaultIf`, then the default.
+  `<PREFIX>_CONFIG` > `Config.config_file`, then `Rule.DefaultIf`, then the default.
 - **Checks:** field names in `secrets`/`no_env`/`rules`, example commands and env-name collisions are refused at start.
 - **Safety:** secret texts are redacted in every error; the matched line keeps each word's original bytes.
 - **Programs:** external subcommands (`<name>-<word>` from `PATH`), `read_input`/`write_output` for `-` or a file.
@@ -89,7 +89,30 @@ and Nushell (registration scripts call the program back), so no static scripts f
 
 **E. Publish: done.** [michidk/clot](https://github.com/michidk/clot), tag `v0.1.0`, install line in the README, CI on Blood 0.0.19, releases through the shared `common/release` workflow (no registry exists: a Git tag is the release).
 
+**F. Agent-ready programs: done (v0.3.0).**
+
+What agent-first CLI libraries and guides agree on, and what clot took from them:
+
+| Idea | Status |
+|---|---|
+| `--json` with one answer shape for success, failure and usage errors | done: `clot.Reply`, `clot.Failure`, `reply.blood` |
+| Failures with a fixed code, hint, next commands, retry flag and exit code | done; `Config.failures` documents them in help and `--llms` |
+| A description of the whole program for an agent | done: `--llms` (markdown), `--llms --json` (JSON Schema per command), `clot.skill` |
+| Never wait on a prompt nobody can answer | done: `clot.confirm` fails with `confirmation_required` |
+| A compiled example to copy | done: `examples/deploy`, built and run by CI |
+
+Open, if a program needs them:
+
+- a JSON Schema for a command's output (`--llms --json` describes inputs only; Blood has no schema derive);
+- streaming answers as JSON lines;
+- picking fields out of an answer (`--fields`) and cutting long answers into pages.
+
 ## Not doing
+
+An MCP server mode: the command line is the interface, and `--llms` plus the skill file cover discovery.
+JSON whenever output is piped: it would surprise `| grep`; `--json` or `<PREFIX>_JSON=1` is explicit.
+TOON or other compact formats: every agent reads JSON.
+
 
 A second parser or builder API, validators (refined types do it), did-you-mean, bash/zsh/fish scripts,
 interactive prompts, whole-argv env variables (`PROG_OPTS`).

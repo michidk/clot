@@ -1,6 +1,6 @@
-/// `clot`: extras for `std.cli` programs: env, `.env` and config-file fallbacks, rules, help
-/// extras, external subcommands, dynamic completions, man pages and markdown for a
-/// `@derive(cli.Command)` type.
+/// `clot`: command lines for people and AI agents on `std.cli`: `--json` answers, failures with
+/// a code and a hint, `--llms`, env, `.env` and config-file fallbacks, rules, help extras,
+/// dynamic completions, man pages and markdown for a `@derive(cli.Command)` type.
 Package {
     name: "clot"
     caps: [.Env, .Fs, .Process, .Stdio, .Tty]

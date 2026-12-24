@@ -1,7 +1,7 @@
 {
   "output": "terminal.webp",
-  "sha256": "6bbd64efcba1f245d2728e9e08cffc5d2c69e4ccdc9bcfae04cb7673d58c057e",
-  "source": "real output of a demo program built with clot.run (the README example plus tags and examples, Blood 0.0.19): `CLICOLOR_FORCE=1 COLUMNS=100 deploy help push` and `DEPLOY_ALL=maybe deploy status`; ANSI bold/underline mapped to HTML spans, JetBrains Mono",
+  "sha256": "f0a50dbc9e0db6080c9d501127b4e1eb1a70a371bc6c62969994c6364812b173",
+  "source": "real output of examples/deploy built against this repository (Blood 0.0.19): `CLICOLOR_FORCE=1 COLUMNS=100 deploy --help`, `deploy push web-42 --json` and `deploy push api-1 --json`; ANSI bold/underline mapped to HTML spans, JSON lines wrapped at 96 columns with keys tinted, JetBrains Mono",
   "transformations": [
     "headless Chrome screenshot at 2x (chromedp/headless-shell)",
     "ImageMagick resize to 1600 px wide, WebP quality 90"

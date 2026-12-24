@@ -1,7 +1,7 @@
-/// clot: extras for Blood's `std.cli`, modelled on Rust's clap and its companion crates. A
-/// `@derive(cli.Command)` type keeps its parser, help and errors; clot adds env, `.env` and config-file fallbacks, rules `std.cli`
-/// can't state, help extras (a `help` subcommand, color, examples, terminal width), external
-/// subcommands, man pages and markdown docs.
+/// clot: command lines for people and AI agents, on Blood's `std.cli`. A `@derive(cli.Command)`
+/// type keeps its parser, help and errors; [[clot.run]] adds `--json` answers, failures with a
+/// code and a hint, and `--llms`, and clot adds env, `.env` and config-file fallbacks, rules
+/// `std.cli` can't state, help extras, external subcommands, man pages and markdown docs.
 namespace clot
 
 /// What clot adds to a `@derive(cli.Command)` type. `clot.Config {}` parses like `cli.run`, plus
