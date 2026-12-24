@@ -4,8 +4,8 @@
 /// subcommands, man pages and markdown docs.
 namespace clot
 
-/// What clot adds to a `@derive(cli.Command)` type. Every field is off by default, so
-/// `clot.Config {}` parses like `cli.run`, plus a `help` subcommand.
+/// What clot adds to a `@derive(cli.Command)` type. `clot.Config {}` parses like `cli.run`, plus
+/// a `help` subcommand and the agent options `--json` and `--llms`.
 pub struct Config {
     /// Program name in usage lines; `.None` uses the executable's name under [[clot.run]], else the type's.
     pub name: Option<str> = .None,
@@ -16,7 +16,7 @@ pub struct Config {
     pub dotenv: Option<str> = .None,
     /// A TOML file read below `.env` (`zone = "eu"`, `[push] force = true`). Adds a root
     /// `--config <FILE>` option; it, then `<PREFIX>_CONFIG`, override the path. A missing file is skipped.
-    pub config: Option<str> = .None,
+    pub config_file: Option<str> = .None,
     /// Fields (`token`, `push.key`) whose values never appear in error messages.
     pub secrets: Vec<str> = [],
     /// Fields that get no automatic env name.
@@ -36,6 +36,12 @@ pub struct Config {
     pub external_subcommands: bool = false,
     /// Colors help; `Auto` follows `NO_COLOR`, `CLICOLOR_FORCE`, `TERM=dumb` and whether stdout is a terminal.
     pub color: std.sys.ColorMode = std.sys.ColorMode.Auto,
+    /// Under [[clot.run]], adds `--json` (answers and errors as one JSON object on standard
+    /// output; also `<PREFIX>_JSON=1`) and `--llms` (the whole command tree for an agent).
+    pub agent: bool = true,
+    /// The failures the program can end with, listed in help and by `--llms`: each one's
+    /// `code`, `exit` and, as `message`, what it means.
+    pub failures: Vec<clot.Failure> = [],
     /// Help wraps at this column; `.None` uses `$COLUMNS`, then the terminal width under [[clot.run]].
     pub width: Option<u64> = .None,
 }

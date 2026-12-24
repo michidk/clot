@@ -14,7 +14,7 @@ priv struct Fallback {
 }
 
 /// Reads `cfg.dotenv` and the config file: `chosen` (the `--config` value), else
-/// `<PREFIX>_CONFIG`, else `cfg.config`. A missing default file reads as empty; a missing file
+/// `<PREFIX>_CONFIG`, else `cfg.config_file`. A missing default file reads as empty; a missing file
 /// someone named, or a broken one, refuses the run.
 priv fn load(cfg: clot.Config, chosen: Option<str>) -> Files needs { std.sys.Env, std.sys.Fs } fails { cli.Usage } {
     let named: Option<str> = match chosen {
@@ -25,7 +25,7 @@ priv fn load(cfg: clot.Config, chosen: Option<str>) -> Files needs { std.sys.Env
         let dotenv: config.Snapshot = match cfg.dotenv { .Some(p) => config.load_dotenv_file(p, true)?, .None => config.Snapshot.new() }
         let toml: config.Snapshot = match named {
             .Some(p) => config.load_toml_file(p, false)?,
-            .None => match cfg.config { .Some(p) => config.load_toml_file(p, true)?, .None => config.Snapshot.new() },
+            .None => match cfg.config_file { .Some(p) => config.load_toml_file(p, true)?, .None => config.Snapshot.new() },
         }
         Files { dotenv, toml }
     } catch {

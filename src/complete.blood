@@ -4,8 +4,9 @@ namespace clot
 /// the program prints what the shell needs and stops: run bare, the registration script for
 /// `bash`, `zsh`, `fish`, `elvish`, `powershell` or `nu`; called back by that script on each
 /// TAB (with `_CLOT_COMPLETE_INDEX`), the candidates for the word at that index, read from the
-/// same spec clot parses with. Answers `.None` without `COMPLETE`, else the exit code:
-/// `if clot.complete_env<Args>(config) is .Some(code) { return code }` first thing in `main`.
+/// same spec clot parses with. Answers `.None` without `COMPLETE`, else the exit code.
+/// [[clot.run]] calls it; with [[clot.parse]], put
+/// `if clot.complete_env<Args>(config) is .Some(code) { return code }` first in `main`.
 pub fn complete_env<T: cli.Command>(config: clot.Config) -> Option<u8>
     needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let .Some(shell) = std.sys.Env.var_non_empty("COMPLETE") else { return .None }
@@ -39,7 +40,7 @@ priv struct Typed {
 }
 
 /// What one TAB offers.
-priv struct Reply {
+priv struct Tab {
     /// What the shell completes itself: `files`, `dirs` or `none`.
     priv mode: str = "none",
     priv words: Vec<str> = [],
@@ -54,7 +55,7 @@ priv fn answer(cfg: clot.Config, b: clot.Spec, words: Vec<str>, index: u64) -> s
     let cur: str = words.get_cloned(index) ?? ""
     let n: u64 = done.len()
     let sc: Scan = scan(cfg, b, done.clone())
-    let r: Reply = Reply {}
+    let r: Tab = Tab {}
     if sc.help_for is .Some(target) {
         children(b, target, Typed { text: cur }, mut r)
         return render(r)
@@ -87,7 +88,7 @@ priv fn answer(cfg: clot.Config, b: clot.Spec, words: Vec<str>, index: u64) -> s
 }
 
 /// The reply as the shell scripts read it: the mode, then the candidates, a line each.
-priv fn render(r: Reply) -> str {
+priv fn render(r: Tab) -> str {
     let out: str = r.mode.clone()
     out.push("\n")
     for line in r.lines { out.push(line); out.push("\n") }
@@ -96,7 +97,7 @@ priv fn render(r: Reply) -> str {
 
 /// Offers the values of the option `spelling` names, if it takes one; `split` when the value is
 /// the next word, which an option with a `default_missing` value doesn't take.
-priv fn value(b: clot.Spec, sc: Scan, spelling: str, typed: Typed, split: bool, mut r: Reply) -> bool {
+priv fn value(b: clot.Spec, sc: Scan, spelling: str, typed: Typed, split: bool, mut r: Tab) -> bool {
     if !spelling.starts_with("-") { return false }
     let .Some(arg) = find_on_path(b, sc.path, spelling) else { return false }
     let a: cli.Arg = b.spec.args[arg].clone()
@@ -107,7 +108,7 @@ priv fn value(b: clot.Spec, sc: Scan, spelling: str, typed: Typed, split: bool, 
 
 /// `a`'s values, as `std.cli`'s scripts read them: its `complete:` text (`files`, `dirs`,
 /// `none` or words), else its type's choices, else files.
-priv fn hint(a: cli.Arg, typed: Typed, mut r: Reply) {
+priv fn hint(a: cli.Arg, typed: Typed, mut r: Tab) {
     if a.complete == "files" || a.complete == "dirs" { r.mode = a.complete.clone(); return }
     if a.complete == "none" { return }
     let words: Vec<str> = std.text.split_whitespace(a.complete)
@@ -118,7 +119,7 @@ priv fn hint(a: cli.Arg, typed: Typed, mut r: Reply) {
 
 /// The spellings of every visible option on the commands entered, innermost first, then
 /// `--help` and, at the root, `--version` unless a field claims them.
-priv fn flags(b: clot.Spec, sc: Scan, typed: Typed, mut r: Reply) {
+priv fn flags(b: clot.Spec, sc: Scan, typed: Typed, mut r: Tab) {
     let n: u64 = sc.path.len()
     for k in 0..n {
         for a in b.spec.args {
@@ -139,7 +140,7 @@ priv fn flags(b: clot.Spec, sc: Scan, typed: Typed, mut r: Reply) {
 }
 
 /// The visible subcommands of `cmd`.
-priv fn children(b: clot.Spec, cmd: u64, typed: Typed, mut r: Reply) {
+priv fn children(b: clot.Spec, cmd: u64, typed: Typed, mut r: Tab) {
     for i in 1..b.spec.cmds.len() {
         let c: cli.Cmd = b.spec.cmds[i].clone()
         if c.parent == cmd && !c.is_default && !c.hidden { offer(mut r, typed, c.name, c.help) }
@@ -158,7 +159,7 @@ priv fn named_cmd(b: clot.Spec, sc: Scan) -> u64 {
 
 /// Adds `word` with the first line of `help`, once, if it starts with what was typed.
 /// A word with a tab or newline would break the reply's lines, so it is left out.
-priv fn offer(mut r: Reply, typed: Typed, word: str, help: str) {
+priv fn offer(mut r: Tab, typed: Typed, word: str, help: str) {
     if !word.starts_with(typed.text) || (try word.find("\t")).ok() is .Some(_) || (try word.find("\n")).ok() is .Some(_) || r.words.contains(word) { return }
     r.words.push(word.clone())
     let line: str = "${typed.prefix}$word"

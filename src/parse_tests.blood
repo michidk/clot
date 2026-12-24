@@ -188,15 +188,15 @@ test "operands keep their bytes when clot rewrites the line" {
 test "run hands the value to the body and reports usage errors" {
     provide { std.sys.Host } {
         provide { std.sys.Stdio.Capture, Argv([bytes_of("status")]) } {
-            assert clot.run<Deploy>(clot.Config {}) { d => if d.cmd is .Status { 7u8 } else { 1u8 } } == 7
+            assert clot.run<Deploy>(clot.Config {}) { d => if d.cmd is .Status { clot.Failure { code: "seven", message: "seven", exit: 7 }.reply() } else { clot.done() } } == 7
         }
         provide { std.sys.Stdio.Capture, Argv([bytes_of("--bogus")]) } {
-            assert clot.run<Deploy>(clot.Config {}) { _ => 0u8 } == 2
+            assert clot.run<Deploy>(clot.Config {}) { _ => clot.done() } == 2
             assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("--bogus")
         }
         provide { std.sys.Stdio.Capture, Argv([bytes_of("plugin"), bytes_of("x")]) } {
             let config: clot.Config = clot.Config { name: .Some("clot-test-no-such"), external_subcommands: true }
-            assert clot.run<Deploy>(config) { _ => 0u8 } == 2
+            assert clot.run<Deploy>(config) { _ => clot.done() } == 2
             assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("plugin")
         }
     }

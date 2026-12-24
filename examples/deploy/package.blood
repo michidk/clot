@@ -1,0 +1,7 @@
+/// `deploy`: a small clot program that answers people and agents.
+/// Add clot before building: `blood pkg add github:michidk/clot@<tag> --caps Env,Fs,Process,Stdio,Tty`.
+Package {
+    name: "deploy"
+    entry: "deploy.main"
+    grants: [Grant { via: ["clot", "config"], caps: [.Env, .Fs] }]
+}

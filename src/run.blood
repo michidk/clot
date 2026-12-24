@@ -1,0 +1,120 @@
+namespace clot
+
+/// Runs a `T` as the whole program, for people and for agents. Answers shell completion
+/// ([[clot.complete_env]]), names usage after the executable, sizes help to the terminal, runs
+/// an external subcommand when asked to, and parses the command line with [[clot.parse]]. Then
+/// `body` answers with a [[clot.Reply]], which may be a [[clot.Failure]]:
+///
+/// - for a person, the reply's text goes to standard output and a failure to standard error;
+/// - with `--json` (or `<PREFIX>_JSON=1`), standard output gets exactly one line,
+///   `{"ok":true,"data":..}` or `{"ok":false,"error":{"code":..,"message":..,..}}`, usage
+///   errors included;
+/// - `--llms` prints every command, option, example and failure for an agent to read, and
+///   `--llms --json` the same with a JSON Schema per command.
+///
+/// The exit code is 0, a failure's `exit`, or 2 for a refused command line.
+@inline
+pub fn run<T: cli.Command>(config: clot.Config, body: |T| -> clot.Reply fails E) -> u8
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails E {
+    if clot.complete_env<T>(config) is .Some(code) { return code }
+    let c: clot.Config = config.clone()
+    if c.name is .None { c.name = program_name() }
+    if c.width is .None && std.sys.Env.var_non_empty("COLUMNS") is .None && std.sys.Stdio.is_tty(1) {
+        c.width = tty_width()
+    }
+    if c.external_subcommands {
+        if external(c, clot.spec<T>(c)) is .Some(code) { return code }
+    }
+    let b: clot.Spec = clot.spec<T>(c)
+    let sc: Scan = scan(c, b, lossy(argv_bytes()))
+    let json: bool = asked(b, sc, b.json_arg)
+    if asked(b, sc, b.llms_arg) {
+        return finish(Outcome { out: if json { llms_json(c, b) } else { llms_text(c, b) } })
+    }
+    let parsed: T = try {
+        clot.parse<T>(c)?
+    } catch {
+        u => return finish(usage_outcome(b, u, json)),
+    }
+    finish(reply_outcome(body(parsed)?, json))
+}
+
+/// Writes `o` and answers the exit code.
+priv fn finish(o: Outcome) -> u8 needs { std.sys.Stdio } {
+    if o.usage is .Some(u) { return cli.report(u.clone()) }
+    let _ = try { std.sys.Stdio.write_out(o.out)?; true } catch { std.sys.IoError { .. } => false }
+    if o.err.len() > 0 {
+        let _ = try { std.sys.Stdio.write_err_bytes(o.err)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    o.code
+}
+
+/// Whether the command line sets the flag `arg`, or its env variable does.
+priv fn asked(b: clot.Spec, sc: Scan, arg: Option<u64>) -> bool needs { std.sys.Env } {
+    let .Some(i) = arg else { return false }
+    if sc.set.contains(i) { return true }
+    let env: str = b.spec.args[i].opts.env.clone()
+    env.len() > 0 && (flag_count(std.sys.Env.var(env) ?? "0") ?? 1) > 0
+}
+
+/// Runs `<name>-<word>` for the first top-level word that names no subcommand, with the words
+/// after it, when that program is on `PATH`; `.None` leaves the line to [[clot.parse]].
+priv fn external(cfg: clot.Config, b: clot.Spec) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let raw: Vec<std.bytes.Bytes> = argv_bytes()
+    let sc: Scan = scan(cfg, b, lossy(raw))
+    let .Some(i) = sc.stray else { return .None }
+    let prog: str = "${cfg.name ?? b.spec.cmds[0].name}-${sc.words[i]}"
+    if !plugin_name(sc.words[i]) { return .None }
+    let .Some(path) = std.sys.which(prog, std.sys.WhichMode.BinaryOnly) else { return .None }
+    let argv: Vec<std.bytes.Bytes> = [bytes_of(path)]
+    for k in i + 1..raw.len() { argv.push(raw[k].clone()) }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit,
+        own_group: false, reset_sigpipe: true,
+    }
+    try {
+        .Some(match std.sys.run_raw_inherit(std.sys.RawCommand { argv, cwd: "" }, opts)? {
+            .Code { code } => code,
+            .Signal { number } => 128 + number,
+            .Unknown => 1,
+        })
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: cannot run '$prog'")
+            .Some(126)
+        },
+    }
+}
+
+/// Whether `word` can name an external subcommand: letters, digits, `-` and `_`, so a word
+/// like `../x` never reaches a path lookup.
+priv fn plugin_name(word: str) -> bool {
+    if word.len() == 0 || word.starts_with("-") { return false }
+    for k in 0..word.len() {
+        let ch: u8 = word.byte(k)
+        let ok: bool = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// The running executable's file name, or `.None` when the platform can't say (the type's own
+/// name is used then).
+priv fn program_name() -> Option<str> needs { std.sys.Process } {
+    let path: str = (try std.sys.Process.self_path()).ok() ?? ""
+    match std.path.file_name_view(path) {
+        .Some(n) => .Some(n.to_owned()),
+        .None => .None,
+    }
+}
+
+/// Columns of the terminal on stdout, or `.None` when it can't say.
+priv fn tty_width() -> Option<u64> needs { std.sys.Tty } {
+    let fd: std.os.Fd = std.os.from_raw(1)
+    let size: Option<std.sys.Winsize> = (try std.sys.Tty.winsize(fd)).ok()
+    let _ = std.os.into_raw(move fd)
+    match size {
+        .Some(ws) => if ws.cols > 0 { .Some(ws.cols.to_u64()) } else { .None },
+        .None => .None,
+    }
+}

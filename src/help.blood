@@ -40,6 +40,11 @@ priv fn help_page(cfg: clot.Config, b: clot.Spec, cmd: u64, level: cli.HelpLevel
         examples = examples.replace("\nExamples:\n", "\n${HEAD}Examples:${RESET}\n")
     }
     page.push(examples)
+    if cmd == 0 && cfg.failures.len() > 0 {
+        page.push(if st.color { "\n${HEAD}Exit codes:${RESET}\n" } else { "\nExit codes:\n" })
+        page.push("  0  success\n  2  usage: the command line was refused\n")
+        for f in cfg.failures { page.push("  ${f.exit}  ${f.code}: ${f.message}\n") }
+    }
     cli.Usage {
         message: page,
         usage: cli.usage(b.spec, b.ids[cmd]),

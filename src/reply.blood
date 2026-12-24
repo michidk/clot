@@ -1,0 +1,152 @@
+namespace clot
+
+/// What a command answers under [[clot.run]]: data for `--json`, text for a person, and the
+/// commands worth running next; or why it failed. Make one with [[clot.ok]], [[clot.done]] or
+/// [[clot.Failure.reply]].
+@derive(std.Eq, std.Show)
+pub struct Reply {
+    /// The answer as JSON text.
+    priv data: Option<str> = .None,
+    priv text: Option<str> = .None,
+    priv next: Vec<str> = [],
+    priv failure: Option<clot.Failure> = .None,
+}
+
+/// A reply carrying `value`: the `data` of the `--json` answer, and pretty-printed for a person
+/// unless [[clot.Reply.text]] says otherwise.
+pub fn ok<R: std.Json>(value: R) -> clot.Reply {
+    clot.Reply { data: .Some(std.json.encode<R>(value)) }
+}
+
+/// A reply with nothing to say: `{"ok":true}` under `--json`, silence for a person.
+pub fn done() -> clot.Reply {
+    clot.Reply {}
+}
+
+/// `r`, printing `text` for a person instead of the data.
+pub fn Reply.text(move r: clot.Reply, text: str) -> clot.Reply {
+    r.text = .Some(text.clone())
+    r
+}
+
+/// `r`, suggesting `commands` to run next (`"next"` under `--json`, a `Next:` list for a person).
+pub fn Reply.next(move r: clot.Reply, commands: Vec<str>) -> clot.Reply {
+    r.next = commands.clone()
+    r
+}
+
+/// Why a command failed, as data an agent can act on. Under `--json` it is the `error` of the
+/// answer; a person reads `message`, then `hint` and `next`. The program ends with `exit`.
+///
+/// A closure can't name the failure it raises, so the body of [[clot.run]] answers one as a
+/// reply: `clot.Failure { .. }.reply()`, or around a function that fails with it,
+/// `try { act(args)? } catch { f => f.reply() }`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Failure {
+    /// A fixed name for this failure (`not_logged_in`), safe to branch on across versions.
+    pub code: str,
+    pub message: str,
+    /// How to recover, in a sentence.
+    pub hint: str = "",
+    /// Commands that fix it or come next.
+    pub next: Vec<str> = [],
+    /// Whether the same command may work if tried again.
+    pub retryable: bool = false,
+    pub exit: u8 = 1,
+}
+
+/// `f` as the answer of a command that failed.
+pub fn Failure.reply(move f: clot.Failure) -> clot.Reply {
+    clot.Reply { failure: .Some(f) }
+}
+
+/// Asks a person `question` on the terminal and answers whether they agreed (`y` or `yes`).
+/// With no terminal on standard input nobody can answer, so it fails instead of waiting: guard
+/// it with the program's own flag, `if !args.yes { clot.confirm("Delete 3 files?")? }`.
+pub fn confirm(question: str) -> bool needs { std.sys.Stdio } fails { clot.Failure } {
+    if !std.sys.Stdio.is_tty(0) {
+        fail clot.Failure {
+            code: "confirmation_required", message: "nobody to ask: $question",
+            hint: "pass the option that confirms it (such as --yes)", exit: 2,
+        }
+    }
+    std.sys.Stdio.eprintln("$question [y/N]")
+    let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = try { std.sys.Stdio.read_in(mut line)? } catch { std.sys.IoError { .. } => 0 }
+    let said: str = std.text.ascii_lower_str(line.into_str_lossy().trim())
+    said == "y" || said == "yes"
+}
+
+/// What the program writes and ends with. `usage` is a `std.cli` outcome still to be reported
+/// its own way (help, version, or an error for a person).
+priv struct Outcome {
+    priv code: u8 = 0,
+    priv out: str = "",
+    priv err: str = "",
+    priv usage: Option<cli.Usage> = .None,
+}
+
+priv fn next_json(next: Vec<str>) -> str {
+    if next.len() > 0 { ",\"next\":${std.json.encode<Vec<str>>(next)}" } else { "" }
+}
+
+priv fn next_text(next: Vec<str>) -> str {
+    let out: str = ""
+    if next.len() > 0 {
+        out.push("Next:\n")
+        for n in next { out.push("  $n\n") }
+    }
+    out
+}
+
+priv fn reply_outcome(r: clot.Reply, json: bool) -> Outcome {
+    if r.failure is .Some(f) { return failure_outcome(f, json) }
+    if json {
+        let out: str = "{\"ok\":true"
+        if r.data is .Some(d) { out.push(",\"data\":$d") }
+        out.push("${next_json(r.next)}}\n")
+        return Outcome { out }
+    }
+    let out: str = match r.text {
+        .Some(t) => t.clone(),
+        .None => match r.data {
+            .Some(d) => (try std.json.format_pretty(d)).ok() ?? d.clone(),
+            .None => "",
+        },
+    }
+    if out.len() > 0 && !out.ends_with("\n") { out.push("\n") }
+    out.push(next_text(r.next))
+    Outcome { out }
+}
+
+/// `{"ok":false,"error":{..}}` with `detail` (a JSON object, or `""`) added to the error.
+priv fn error_line(f: clot.Failure, detail: str) -> str {
+    let e: str = std.json.encode<clot.Failure>(f)
+    if detail.len() > 0 { e = "${e[0..e.len() - 1]},\"detail\":$detail}" }
+    "{\"ok\":false,\"error\":$e}\n"
+}
+
+priv fn failure_outcome(f: clot.Failure, json: bool) -> Outcome {
+    if json { return Outcome { code: f.exit, out: error_line(f, "") } }
+    let err: str = "error: ${f.message}\n"
+    if f.hint.len() > 0 { err.push("  hint: ${f.hint}\n") }
+    err.push(next_text(f.next))
+    Outcome { code: f.exit, err }
+}
+
+/// A `std.cli` outcome: help and version print as they are; a refused line is `std.cli`'s own
+/// report for a person, and under `--json` a failure with code `usage` whose `detail` is
+/// `std.cli`'s structured error.
+priv fn usage_outcome(b: clot.Spec, u: cli.Usage, json: bool) -> Outcome {
+    let .Error { err } = u.kind else { return Outcome { code: u.code, usage: .Some(u.clone()) } }
+    if !json { return Outcome { code: u.code, usage: .Some(u.clone()) } }
+    let cmd: u64 = err.cmd().id.to_u64()
+    let f: clot.Failure = clot.Failure {
+        code: "usage",
+        message: cli.render_error(b.spec, err, cli.ErrorStyle.Compact { prefix: "" }).trim(),
+        hint: synopsis(b, cmd),
+        next: ["${full_name(b, cmd)} --help"],
+        exit: u.code,
+    }
+    Outcome { code: u.code, out: error_line(f, cli.render_error(b.spec, err, cli.ErrorStyle.Json).trim()) }
+}

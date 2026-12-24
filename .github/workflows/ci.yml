@@ -83,18 +83,27 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Clang
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
+
       - name: Install Blood
         run: |
           curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
           sh install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Check as a dependency
-        working-directory: ${{ runner.temp }}
+      - name: Build and run the example against this commit
         run: |
-          mkdir consumer && cd consumer
-          printf 'Package {\n    name: "consumer"\n    grants: [Grant { via: ["clot", "config"], caps: [.Env, .Fs] }]\n}\n' > package.blood
-          printf 'namespace consumer\n\n@derive(cli.Command)\npub struct Cli {\n    zone: Option<str>,\n}\n\npub fn zone() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {\n    clot.parse<Cli>(clot.Config { env_prefix: .Some("APP") })?.zone\n}\n' > lib.blood
+          cp -r examples/deploy "$RUNNER_TEMP/deploy"
+          cd "$RUNNER_TEMP/deploy"
           blood pkg add "github:${GITHUB_REPOSITORY}@${GITHUB_SHA}" --caps Env,Fs,Process,Stdio,Tty
           blood pkg lock
           blood check
+          blood build -o deploy
+          test "$(./deploy push web-42 --json)" = '{"ok":true,"data":{"build":"web-42","zone":"eu","url":"https://eu.example.com/web-42"},"next":["deploy remove web-42"]}'
+          ./deploy --llms --json | jq -e '.commands | length == 3'
+          code=0; ./deploy remove web-42 --json < /dev/null > out.json || code=$?
+          test "$code" = 2 && jq -e '.error.code == "confirmation_required"' out.json

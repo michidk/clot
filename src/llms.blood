@@ -1,0 +1,96 @@
+namespace clot
+
+/// An agent skill file for `T` (`SKILL.md`): what the program is for, then everything `--llms`
+/// prints, so an agent that loads the skill can drive the program without `--help`.
+pub fn skill<T: cli.Command>(config: clot.Config) -> clot.Page {
+    let b: clot.Spec = clot.spec<T>(config)
+    let name: str = b.spec.cmds[0].name.clone()
+    let about: str = first_line(b.spec.cmds[0].help).trim()
+    let text: str = "---\nname: $name\ndescription: ${std.json.encode<str>("$about Use to run the `$name` command line.".trim())}\n---\n\n"
+    text.push(llms_text(config, b))
+    clot.Page { name: "SKILL.md", text }
+}
+
+/// `--llms`: the markdown reference, then how to get JSON and what the exit codes mean.
+priv fn llms_text(cfg: clot.Config, b: clot.Spec) -> str {
+    let name: str = b.spec.cmds[0].name.clone()
+    let out: str = ""
+    for c in 0..b.ids.len() {
+        if !documented(b, c) { continue }
+        if out.len() > 0 { out.push("\n") }
+        out.push(md(cfg, b, c))
+    }
+    out.push("\n## Output and exit codes\n\n")
+    if b.json_arg is .Some(i) {
+        let env: str = b.spec.args[i].opts.env.clone()
+        out.push("Add `--json`")
+        if env.len() > 0 { out.push(" (or set `$env=1`)") }
+        out.push(" for exactly one JSON object on standard output: `{\"ok\":true,\"data\":..,\"next\":[..]}`, or ")
+        out.push("`{\"ok\":false,\"error\":{\"code\",\"message\",\"hint\",\"next\",\"retryable\",\"exit\"}}`.\n")
+        out.push("`$name --llms --json` prints this reference as JSON, with a JSON Schema for each command's input.\n\n")
+    }
+    out.push("- `0`: success\n- `2` `usage`: the command line was refused; `hint` is the usage line\n")
+    for f in cfg.failures { out.push("- `${f.exit}` `${f.code}`: ${f.message}\n") }
+    out
+}
+
+priv fn q(s: str) -> str {
+    std.json.encode<str>(s)
+}
+
+/// `--llms --json`: one object naming every command with its usage, examples and input schema.
+priv fn llms_json(cfg: clot.Config, b: clot.Spec) -> str {
+    let out: str = "{\"name\":${q(b.spec.cmds[0].name)},\"version\":${q(b.spec.version)},\"about\":${q(b.spec.cmds[0].help.trim())},\"commands\":["
+    let first: bool = true
+    for c in 0..b.ids.len() {
+        if !documented(b, c) { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"name\":${q(full_name(b, c))},\"about\":${q(b.spec.cmds[c].help.trim())},\"usage\":${q(synopsis(b, c))}")
+        out.push(",\"examples\":${std.json.encode<Vec<str>>(example_lines(cfg, b, c))},\"input_schema\":${schema(b, c)}}")
+    }
+    out.push("],\"failures\":${std.json.encode<Vec<clot.Failure>>(cfg.failures)}}\n")
+    out
+}
+
+priv fn example_lines(cfg: clot.Config, b: clot.Spec, cmd: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in examples_of(cfg, b, cmd) { out.push(e.line.clone()) }
+    out
+}
+
+/// A JSON Schema for command index `cmd`'s own arguments and those of its default action. Each
+/// property also says how it is spelled (`flag`, or `positional`) and its `env` name.
+priv fn schema(b: clot.Spec, cmd: u64) -> str {
+    let props: str = ""
+    let required: Vec<str> = []
+    for a in b.spec.args {
+        if a.hidden || !(a.cmd == cmd || default_child(b.spec, cmd) == .Some(a.cmd)) { continue }
+        if props.len() > 0 { props.push(",") }
+        let kind: str = match a.kind {
+            cli.Kind.Flag => "\"type\":\"boolean\"",
+            cli.Kind.Toggle => "\"type\":\"boolean\"",
+            cli.Kind.Many => "\"type\":\"array\",\"items\":{\"type\":\"string\"}",
+            _ => "\"type\":\"string\"",
+        }
+        props.push("${q(a.field)}:{$kind")
+        if a.help.len() > 0 { props.push(",\"description\":${q(first_line(a.help))}") }
+        if a.choices.len() > 0 { props.push(",\"enum\":${std.json.encode<Vec<str>>(a.choices)}") }
+        if a.default is .Some(d) {
+            if d.len() > 0 && is_valued(a) { props.push(",\"default\":${q(d)}") }
+        }
+        if a.opts.env.len() > 0 { props.push(",\"env\":${q(a.opts.env)}") }
+        match long_of(a) {
+            .Some(l) => props.push(",\"flag\":${q(l)}"),
+            .None => props.push(",\"positional\":true"),
+        }
+        props.push("}")
+        if a.kind is cli.Kind.One && a.default is .None { required.push(a.field.clone()) }
+    }
+    "{\"type\":\"object\",\"properties\":{$props},\"required\":${std.json.encode<Vec<str>>(required)}}"
+}
+
+/// Whether `a` takes a value, so its default is worth stating.
+priv fn is_valued(a: cli.Arg) -> bool {
+    !(a.form is .Flag { .. })
+}

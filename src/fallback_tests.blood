@@ -47,7 +47,7 @@ test "env beats .env beats the config file beats defaults" {
         assert outcome(files(), "push t", []) == "zone=dot all=false token=- tags=x|y port=8080 v=0 push(force=true,t)"
         assert outcome(files(), "push t", [("DEPLOY_ZONE", "env")]).starts_with("zone=env ")
         assert outcome(files(), "-z cli push t", [("DEPLOY_ZONE", "env")]).starts_with("zone=cli ")
-        assert outcome(clot.Config { config: .Some("deploy.toml") }, "status", []).starts_with("zone=cfg ")
+        assert outcome(clot.Config { config_file: .Some("deploy.toml") }, "status", []).starts_with("zone=cfg ")
     }
 }
 

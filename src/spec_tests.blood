@@ -1,7 +1,7 @@
 namespace clot
 
 test "help matches std.cli byte for byte without extras" {
-    let mine: clot.Spec = clot.spec<Deploy>(clot.Config { help_command: false })
+    let mine: clot.Spec = clot.spec<Deploy>(clot.Config { help_command: false, agent: false })
     let theirs: cli.Spec = cli.describe<Deploy>("")
     for level in [cli.HelpLevel.Short, cli.HelpLevel.Long, cli.HelpLevel.All] {
         assert cli.help(mine.spec, cli.ROOT_CMD, level) == cli.help(theirs, cli.ROOT_CMD, level)
@@ -71,7 +71,7 @@ priv fn fingerprint(s: cli.Spec, ids: Vec<cli.CmdId>, line: str) -> str {
 
 test "a rebuilt spec parses and documents like the original" {
     let (src, theirs): (cli.Spec, Vec<cli.CmdId>) = rich()
-    let b: clot.Spec = rebuild(clot.Config { help_command: false }, src)
+    let b: clot.Spec = rebuild(clot.Config { help_command: false, agent: false }, src)
     for i in 0..theirs.len() {
         for level in [cli.HelpLevel.Short, cli.HelpLevel.Long, cli.HelpLevel.All] {
             assert cli.help(b.spec, b.ids[i], level) == cli.help(src, theirs[i], level)

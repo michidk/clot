@@ -1,0 +1,67 @@
+namespace clot
+
+priv fn is_secret(cfg: clot.Config, b: clot.Spec, arg: u64) -> bool {
+    cfg.secrets.contains(field_ref(b.spec, b.spec.args[arg]))
+}
+
+/// A refusal rendered the way the program renders all of its errors.
+priv fn usage_error(b: clot.Spec, move err: cli.ParseError) -> cli.Usage {
+    let cmd: cli.CmdId = err.cmd()
+    cli.Usage {
+        message: cli.render_error(b.spec, err, b.spec.error_style),
+        usage: cli.usage(b.spec, cmd),
+        code: 2,
+        kind: cli.UsageKind.Error { err },
+    }
+}
+
+/// A value from env or a file that didn't read, naming its source: `std.cli` words an
+/// `InvalidValue` after the option's own spelling, which the user never typed.
+priv fn source_error(b: clot.Spec, cmd: cli.CmdId, from: clot.Source, raw: str, why: str) -> cli.Usage {
+    usage_error(b, cli.ParseError.Custom { cmd, message: "invalid value '$raw' for '${label(from)}': $why" })
+}
+
+/// `u` with every secret text in its message replaced by `<redacted>`.
+// shortcut: replaces the text wherever it occurs, so a one-character secret blanks that
+// character in the whole message; fine for tokens and passwords, revisit if that bites.
+priv fn hide(move u: cli.Usage, hidden: Vec<str>) -> cli.Usage {
+    if u.code == 0 || hidden.len() == 0 { return u }
+    let message: str = u.message.clone()
+    for h in hidden {
+        if h.len() > 0 { message = message.replace(h, "<redacted>") }
+    }
+    cli.Usage { message, usage: u.usage.clone(), code: u.code, kind: u.kind.clone() }
+}
+
+/// `u` with clot's touches: help pages get examples and color; an invalid value that came from
+/// env or a file names its source instead of a flag nobody typed; a secret's value is hidden
+/// from the structured error too.
+priv fn reword(cfg: clot.Config, b: clot.Spec, fbs: Vec<Fallback>, st: Style, move u: cli.Usage) -> cli.Usage {
+    match u.kind {
+        .Help { level } => {
+            for i in 0..b.ids.len() {
+                if cli.usage(b.spec, b.ids[i]) == u.usage { return help_page(cfg, b, i, level, st) }
+            }
+            u
+        },
+        .Error { err } => match err {
+            .InvalidValue { cmd, arg, flag, raw, expected, detail } => {
+                let i: u64 = arg.id.to_u64()
+                let secret: bool = is_secret(cfg, b, i)
+                let why: str = if detail.len() > 0 && !secret { detail.clone() } else { "expected $expected" }
+                match fallback_of(fbs, i) {
+                    .Some(fb) => source_error(b, cmd, fb.from, raw, why),
+                    .None => if secret {
+                        usage_error(b, cli.ParseError.InvalidValue {
+                            cmd, arg, flag: flag.clone(), raw: "<redacted>", expected: expected.clone(),
+                        })
+                    } else {
+                        u
+                    },
+                }
+            },
+            _ => u,
+        },
+        _ => u,
+    }
+}

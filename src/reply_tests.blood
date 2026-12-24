@@ -1,0 +1,133 @@
+namespace clot
+
+@derive(std.Json)
+priv struct Pushed {
+    target: str,
+    files: u64,
+}
+
+priv fn agent_config() -> clot.Config {
+    clot.Config {
+        name: .Some("deploy"),
+        env_prefix: .Some("DEPLOY"),
+        examples: [clot.Example { cmd: "push", line: "deploy push web", about: "Push the web build" }],
+        failures: [clot.Failure { code: "not_logged_in", message: "No session", exit: 3 }],
+    }
+}
+
+priv fn act(d: Deploy) -> clot.Reply fails { clot.Failure } {
+    match d.cmd {
+        .Push { target, .. } => clot.ok(Pushed { target: target.clone(), files: 3 }).next(["deploy status"]),
+        .Status => fail clot.Failure {
+            code: "not_logged_in", message: "no session", hint: "run `deploy login`", next: ["deploy login"], exit: 3,
+        },
+    }
+}
+
+/// `[code] stdout | stderr` of `deploy <line>` under [[clot.run]] with environment `vars`.
+priv fn ran(line: str, vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Tty } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Fixed(env_of(vars)) } {
+        let code: u8 = ran_line(line)
+        let out: str = (try std.sys.Stdio.CaptureControl.stdout_text()).ok() ?? "?"
+        let err: str = (try std.sys.Stdio.CaptureControl.stderr_text()).ok() ?? "?"
+        "[$code] $out| $err"
+    }
+}
+
+priv fn ran_line(line: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    let raw: Vec<std.bytes.Bytes> = []
+    for w in words(line) { raw.push(bytes_of(w)) }
+    provide { Argv(raw) } {
+        clot.run<Deploy>(agent_config()) { d => try { act(d)? } catch { f => f.reply() } }
+    }
+}
+
+test "a reply is pretty data for a person and one JSON line for an agent" {
+    provide { std.sys.Host } {
+        assert ran("push web", []) == "[0] {\n  \"target\": \"web\",\n  \"files\": 3\n}\nNext:\n  deploy status\n| "
+        assert ran("push web --json", []) == "[0] {\"ok\":true,\"data\":{\"target\":\"web\",\"files\":3},\"next\":[\"deploy status\"]}\n| "
+        assert ran("--json push web", []) == ran("push web --json", [])
+        assert ran("push web", [("DEPLOY_JSON", "1")]) == ran("push web --json", [])
+        assert ran("push web", [("DEPLOY_JSON", "0")]) == ran("push web", [])
+    }
+}
+
+test "a reply's text replaces the data for a person only" {
+    provide { std.sys.Host } {
+        let r: clot.Reply = clot.ok(Pushed { target: "web", files: 3 }).text("pushed 3 files")
+        assert reply_outcome(r, false).out == "pushed 3 files\n"
+        assert reply_outcome(r, true).out == "{\"ok\":true,\"data\":{\"target\":\"web\",\"files\":3}}\n"
+        assert reply_outcome(clot.done(), false).out == ""
+        assert reply_outcome(clot.done(), true).out == "{\"ok\":true}\n"
+    }
+}
+
+test "a failure keeps its code, hint and exit in both forms" {
+    provide { std.sys.Host } {
+        assert ran("status", []) == "[3] | error: no session\n  hint: run `deploy login`\nNext:\n  deploy login\n"
+        assert ran("status --json", []) == "[3] {\"ok\":false,\"error\":{\"code\":\"not_logged_in\",\"message\":\"no session\",\"hint\":\"run `deploy login`\",\"next\":[\"deploy login\"],\"retryable\":false,\"exit\":3}}\n| "
+    }
+}
+
+test "a refused command line is a usage failure under --json" {
+    provide { std.sys.Host } {
+        let got: str = ran("push --json --bogus", [])
+        assert got.starts_with("[2] {\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":")
+        assert got.contains("--bogus") && got.contains("\"next\":[\"deploy push --help\"]") && got.contains("\"detail\":{")
+        assert got.ends_with("}}\n| ")
+        let plain: str = ran("push --bogus", [])
+        assert plain.starts_with("[2] | error: ") && plain.contains("--bogus")
+    }
+}
+
+test "--llms describes every command, the JSON answer and the failures" {
+    provide { std.sys.Host } {
+        let text: str = ran("--llms", [])
+        assert text.starts_with("[0] # `deploy`")
+        assert text.contains("## `deploy push`") && text.contains("deploy push web")
+        assert text.contains("Add `--json` (or set `DEPLOY_JSON=1`)")
+        assert text.contains("- `3` `not_logged_in`: No session\n")
+        assert ran("--help", []).contains("\nExit codes:\n  0  success\n  2  usage: the command line was refused\n  3  not_logged_in: No session\n")
+        let json: str = ran("--llms --json", [])
+        assert json.starts_with("[0] {\"name\":\"deploy\",\"version\":\"1.2.0\"")
+        assert json.contains("{\"name\":\"deploy push\",\"about\":\"Push a build\"")
+        assert json.contains("\"examples\":[\"deploy push web\"]")
+        assert json.contains("\"target\":{\"type\":\"string\",\"description\":\"Where\",\"positional\":true}")
+        assert json.contains("\"force\":{\"type\":\"boolean\",\"description\":\"Force it\",\"env\":\"DEPLOY_PUSH_FORCE\",\"flag\":\"--force\"}")
+        assert json.contains("\"required\":[\"target\"]")
+        assert json.contains("\"failures\":[{\"code\":\"not_logged_in\"")
+        assert (try std.json.format_pretty(json[4..json.len() - 3].clone())).ok() is .Some(_)
+    }
+}
+
+test "the skill file is the --llms text under a name and description" {
+    let page: clot.Page = clot.skill<Deploy>(agent_config())
+    assert page.name == "SKILL.md"
+    assert page.text.starts_with("---\nname: deploy\ndescription: \"Ship builds. Use to run the `deploy` command line.\"\n---\n\n# `deploy`")
+}
+
+test "agent: false adds no options, and a type's own --json is left alone" {
+    provide { std.sys.Host } {
+        assert clot.spec<Deploy>(clot.Config { agent: false }).json_arg is .None
+        assert outcome(clot.Config { agent: false }, "--json status", []).starts_with("[2] ")
+        assert outcome(clot.Config {}, "--json status", []).ends_with(" status")
+    }
+}
+
+test "a failure that could not be told apart is refused" {
+    provide { std.sys.Host } {
+        let bad: clot.Config = clot.Config { failures: [clot.Failure { code: "", message: "x" }] }
+        assert outcome(bad, "status", []).contains("failures")
+        let zero: clot.Config = clot.Config { failures: [clot.Failure { code: "x", message: "x", exit: 0 }] }
+        assert outcome(zero, "status", []).contains("failures")
+    }
+}
+
+test "confirm fails instead of waiting when nobody can answer" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            let code: str = try { if clot.confirm("Delete?")? { "yes" } else { "no" } } catch { f => f.code.clone() }
+            assert code == "confirmation_required"
+        }
+    }
+}

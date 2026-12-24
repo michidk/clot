@@ -9,6 +9,9 @@ pub struct Spec {
     priv auto_env: Vec<u64> = [],
     /// The root `--config <FILE>` clot added, which isn't a field of the parsed type.
     priv config_arg: Option<u64> = .None,
+    /// The root `--json` and `--llms` flags [[clot.run]] answers itself.
+    priv json_arg: Option<u64> = .None,
+    priv llms_arg: Option<u64> = .None,
 }
 
 /// The spec clot parses `T` with: `cli.describe<T>` copied through `std.cli`'s public builders,
@@ -68,7 +71,7 @@ priv fn rebuild(cfg: clot.Config, src: cli.Spec) -> clot.Spec {
         })
     }
     let config_arg: Option<u64> = .None
-    if cfg.config is .Some(path) {
+    if cfg.config_file is .Some(path) {
         if s.find_arg(cli.ROOT_CMD, "config") is .None && s.find_option(cli.ROOT_CMD, "--config") is .None {
             config_arg = .Some(s.args.len())
             let env: str = match cfg.env_prefix { .Some(p) => "${p}_CONFIG", .None => "" }
@@ -78,6 +81,13 @@ priv fn rebuild(cfg: clot.Config, src: cli.Spec) -> clot.Spec {
             })
         }
     }
+    let json_arg: Option<u64> = .None
+    let llms_arg: Option<u64> = .None
+    if cfg.agent {
+        let env: str = match cfg.env_prefix { .Some(p) => "${p}_JSON", .None => "" }
+        json_arg = root_flag(mut s, "json", "Answer with one JSON object on standard output", env)
+        llms_arg = root_flag(mut s, "llms", "Describe every command for an AI agent", "")
+    }
     if cfg.help_command {
         let n: u64 = ids.len()
         for i in 0..n {
@@ -86,12 +96,28 @@ priv fn rebuild(cfg: clot.Config, src: cli.Spec) -> clot.Spec {
             }
         }
     }
-    clot.Spec { spec: s, ids, auto_env, config_arg }
+    clot.Spec { spec: s, ids, auto_env, config_arg, json_arg, llms_arg }
+}
+
+/// Adds the root flag `--<name>` unless the type already has a field or option by that name.
+priv fn root_flag(mut s: cli.Spec, name: str, help: str, env: str) -> Option<u64> {
+    if s.find_arg(cli.ROOT_CMD, name) is .Some(_) || s.find_option(cli.ROOT_CMD, "--$name") is .Some(_) { return .None }
+    let at: u64 = s.args.len()
+    let _ = cli.arg(mut s, cli.ROOT_CMD, name.clone(), cli.Kind.Flag, cli.Attrs {
+        role: cli.ArgRole.Flag { long: name.clone() }, help: help.clone(), opts: cli.ArgOptions { env: env.clone() },
+    })
+    .Some(at)
+}
+
+/// Whether argument `i` is one clot added to the root, which no field of the parsed type reads.
+priv fn is_added(b: clot.Spec, i: u64) -> bool {
+    b.config_arg == .Some(i) || b.json_arg == .Some(i) || b.llms_arg == .Some(i)
 }
 
 /// The first mistake in `cfg` against `b`: a field name in `secrets`, `no_env` or `rules` that
 /// names no field (a misspelled secret would leak), an example for a command that doesn't
-/// exist, or an automatic env name another argument already uses.
+/// exist, a failure with no code or exit 0, or an automatic env name another argument already
+/// uses.
 priv fn problem(cfg: clot.Config, b: clot.Spec) -> Option<str> {
     for r in cfg.secrets { if find_ref(b, r) is .None { return .Some("secrets names no field '$r'") } }
     for r in cfg.no_env { if find_ref(b, r) is .None { return .Some("no_env names no field '$r'") } }
@@ -107,6 +133,9 @@ priv fn problem(cfg: clot.Config, b: clot.Spec) -> Option<str> {
         let known: bool = false
         for c in 0..b.ids.len() { if std.text.join(cmd_path(b.spec, c), " ") == e.cmd { known = true } }
         if !known { return .Some("examples names no command '${e.cmd}'") }
+    }
+    for f in cfg.failures {
+        if f.code.len() == 0 || f.exit == 0 { return .Some("failures needs a code and a non-zero exit for '${f.message}'") }
     }
     for i in b.auto_env {
         let name: str = b.spec.args[i].opts.env.clone()

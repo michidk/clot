@@ -1,0 +1,73 @@
+namespace deploy
+
+/// Ship builds to a zone.
+@derive(cli.Command)
+@cli.Command(name: "deploy", version: "0.1.0")
+pub struct Cli {
+    @cli.Command(short: "z", help: "Target zone", default: "eu")
+    zone: str,
+    cmd: Cmd,
+}
+
+@derive(cli.Command)
+pub enum Cmd {
+    /// Push a build
+    Push {
+        @cli.Command(positional: true, help: "Build to push")
+        build: str,
+    },
+    /// Delete a build
+    Remove {
+        @cli.Command(positional: true, help: "Build to delete")
+        build: str,
+        @cli.Command(help: "Delete without asking")
+        yes: bool,
+    },
+}
+
+/// What `push` answers: the `data` of the `--json` reply.
+@derive(std.Json)
+pub struct Pushed {
+    build: str,
+    zone: str,
+    url: str,
+}
+
+priv fn config() -> clot.Config {
+    clot.Config {
+        env_prefix: .Some("DEPLOY"),
+        examples: [clot.Example { cmd: "push", line: "deploy push web-42 --zone us", about: "Push a build to the US zone" }],
+        failures: [
+            clot.Failure { code: "unknown_build", message: "No build has that name", exit: 3 },
+            clot.Failure { code: "cancelled", message: "The person said no", exit: 4 },
+        ],
+    }
+}
+
+/// The work itself: an ordinary function that fails with a `clot.Failure`.
+priv fn act(args: Cli) -> clot.Reply needs { std.sys.Stdio } fails { clot.Failure } {
+    match args.cmd {
+        .Push { build } => {
+            if !build.starts_with("web-") {
+                fail clot.Failure {
+                    code: "unknown_build", message: "no build named '$build'",
+                    hint: "builds are named web-<number>", next: ["deploy push web-42"], exit: 3,
+                }
+            }
+            let pushed: Pushed = Pushed { build: build.clone(), zone: args.zone.clone(), url: "https://${args.zone}.example.com/$build" }
+            clot.ok(pushed).text("pushed $build to ${args.zone}").next(["deploy remove $build"])
+        },
+        .Remove { build, yes } => {
+            if !yes {
+                if !clot.confirm("Delete $build?")? { fail clot.Failure { code: "cancelled", message: "kept $build", exit: 4 } }
+            }
+            clot.done().text("deleted $build")
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        clot.run<Cli>(config()) { args => try { act(args)? } catch { f => f.reply() } }
+    }
+}

@@ -63,7 +63,7 @@ priv fn outcome(config: clot.Config, line: str, vars: Vec<(str, str)>) -> str ne
 priv fn prefixed() -> clot.Config { clot.Config { env_prefix: .Some("DEPLOY") } }
 
 priv fn files() -> clot.Config {
-    clot.Config { env_prefix: .Some("DEPLOY"), dotenv: .Some(".env"), config: .Some("deploy.toml") }
+    clot.Config { env_prefix: .Some("DEPLOY"), dotenv: .Some(".env"), config_file: .Some("deploy.toml") }
 }
 
 priv fn traced(config: clot.Config, args: Vec<str>) -> Vec<clot.Origin> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { cli.Usage } {

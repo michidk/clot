@@ -1,0 +1,63 @@
+namespace clot
+
+/// Whether a rule's condition holds: `other` was given, or has the text `equals`.
+priv fn holds(b: clot.Spec, m: cli.Matches, path: Vec<u64>, other: str, equals: Option<str>) -> bool {
+    match equals {
+        .None => given(b, m, path, other),
+        .Some(e) => text_of(b, m, path, other) == .Some(e.clone()),
+    }
+}
+
+/// Fails with the first required-unless or required-if rule the parsed line breaks, as
+/// `std.cli`'s own missing-argument error.
+priv fn check_rules(cfg: clot.Config, b: clot.Spec, m: cli.Matches) fails { cli.Usage } {
+    let path: Vec<u64> = chosen_path(b, m)
+    for rule in cfg.rules {
+        let (field, needed): (str, bool) = match rule {
+            .RequiredUnless { field, unless } => {
+                let any: bool = false
+                for u in unless { if given(b, m, path, u) { any = true } }
+                (field.clone(), !any)
+            },
+            .RequiredIf { field, other, equals } => (field.clone(), holds(b, m, path, other, equals)),
+            .DefaultIf { field, .. } => (field.clone(), false),
+        }
+        if !needed || given(b, m, path, field) { continue }
+        let .Some(i) = find_ref(b, field) else { continue }
+        let arg: cli.Arg = b.spec.args[i].clone()
+        let cmd: cli.CmdId = b.ids[arg.cmd]
+        let .Some(id) = b.spec.find_arg(cmd, arg.field) else { continue }
+        fail usage_error(b, cli.ParseError.MissingRequired { cmd, args: [id] })
+    }
+}
+
+/// The values [[clot.Rule.DefaultIf]] rules give fields of the entered commands that nothing
+/// else set.
+priv fn defaults(cfg: clot.Config, b: clot.Spec, m: cli.Matches) -> Vec<Fallback> {
+    let path: Vec<u64> = chosen_path(b, m)
+    let out: Vec<Fallback> = []
+    for rule in cfg.rules {
+        let .DefaultIf { field, other, equals, value } = rule else { continue }
+        if !holds(b, m, path, other, equals) || given(b, m, path, field) { continue }
+        let .Some(i) = find_ref(b, field) else { continue }
+        if !path.contains(b.spec.args[i].cmd) || fallback_of(out, i) is .Some(_) { continue }
+        out.push(Fallback { arg: i, texts: [value.clone()], from: clot.Source.Default })
+    }
+    out
+}
+
+/// Whether field reference `r` on an entered command was given (command line or fallback).
+priv fn given(b: clot.Spec, m: cli.Matches, path: Vec<u64>, r: str) -> bool {
+    let .Some(i) = find_ref(b, r) else { return false }
+    let arg: cli.Arg = b.spec.args[i].clone()
+    path.contains(arg.cmd) && cli.count_hits(m, b.ids[arg.cmd], arg.field) > 0
+}
+
+/// The last text given for field reference `r`, or `.None`.
+priv fn text_of(b: clot.Spec, m: cli.Matches, path: Vec<u64>, r: str) -> Option<str> {
+    if !given(b, m, path, r) { return .None }
+    let .Some(i) = find_ref(b, r) else { return .None }
+    let arg: cli.Arg = b.spec.args[i].clone()
+    let texts: Vec<str> = cli.texts(m, b.ids[arg.cmd], arg.field)
+    texts.get_cloned(texts.len() - 1)
+}
