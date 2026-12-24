@@ -168,6 +168,8 @@ clot rebuilds the derived spec through `std.cli`'s public builders, adding env n
 
 ## Files
 
+All sources are in `src/`:
+
 - `config.blood`: the public types (`Config`, `Rule`, `Example`, `Source`, `Origin`, `Verbosity`)
 - `spec.blood`: the rebuilt spec, config checks, field references and env names
 - `scan.blood`: the light command-line walk

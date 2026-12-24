@@ -5,7 +5,7 @@
 Run the tests that reach the change (native tests need Clang 16+; on a host without it, run `blood` in a Clang container):
 
 ```sh
-blood test parse_tests.blood    # or the *_tests.blood beside the file you changed
+blood test src/parse_tests.blood    # or the *_tests.blood beside the file you changed
 blood check && blood lint       # finish gate: zero refusals, zero lint findings (lexicon on)
 ```
 
@@ -21,6 +21,8 @@ blood check && blood lint       # finish gate: zero refusals, zero lint findings
 - **Upgrading Blood:** first diff `std/cli/spec.blood` (`Arg`, `Cmd`, `ArgForm`) and `cli.Attrs` against the new tag. `rebuild` copies them field by field and Blood accepts a pattern that leaves a field out, so only the round-trip test notices a dropped one.
 
 ## Pointers
+
+Sources and their tests live in `src/`.
 
 - `config.blood`: the public types (`Config`, `Rule`, `Example`, `Source`, `Origin`, `Verbosity`).
 - `spec.blood`: rebuilding the spec, config checks, field references (`push.force`) and env names.

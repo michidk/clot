@@ -37,8 +37,8 @@ guides (`pkg/terminal`, `pkg/ui`):
 
 | Convention | Blood packages | clot before | Status |
 |---|---|---|---|
-| Manifest | `/// \`name\`: one line` doc above `Package`; `src: "."`; explicit `caps`, `test_caps` | no doc, no `caps` | done (no `test_caps`: tests need none beyond `caps`) |
-| Layout | flat, one concept per file, ~15 files; facade `foo.blood` beside `foo/`; `internal/` only for generated-code helpers | flat, 7 files | kept flat, 8 files |
+| Manifest | `/// \`name\`: one line` doc above `Package`; `src: "."`; explicit `caps`, `test_caps` | no doc, no `caps` | done (no `test_caps`: tests need none beyond `caps`; `src:` left at its `src` default) |
+| Layout | flat, one concept per file, ~15 files; facade `foo.blood` beside `foo/`; `internal/` only for generated-code helpers | flat, 7 files | `src/` (the manifest default), 9 sources, tests beside them |
 | Tests | `*_tests.blood` beside each source; titles are sentences | one `clot_tests.blood` | done: `*_tests.blood` per source, `fixture_tests.blood` shared |
 | Names | Lexicon: `Options` is a per-call `Copy` record, `Config` is long-lived settings; no stutter; `Owner.Companion` | `clot.App`, `clot.Built` | done |
 | No sentinels | `Option<T>`, never `""`/`0` | `name`, `env_prefix`, `dotenv`, `config`, `width`, `RequiredIf.equals` use `""`/`0` | done (`Example.cmd`/`about` stay text: `""` is the root path / no text) |
