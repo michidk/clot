@@ -1,0 +1,45 @@
+name: macOS tests
+
+# Kept out of `Test & Lint`, which gates releases: macOS runners can queue for a long time and
+# GitHub cancels a job that waits too long, which is not a failure of the code.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # renovate: datasource=github-releases depName=anomalyco/blood extractVersion=^v(?<version>.+)$
+  BLOOD_VERSION: 0.0.19
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Test Suite (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Blood
+        run: |
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v${BLOOD_VERSION}/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Test
+        run: blood test
