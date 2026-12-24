@@ -34,12 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Clang
-        # The runner image usually ships both; installing them costs most of the job.
-        run: |
-          if ! command -v clang > /dev/null || ! command -v ld.lld > /dev/null; then
-            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
-          fi
-          clang --version | head -1
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
 
       - name: Install Blood
         run: |
@@ -94,12 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Clang
-        # The runner image usually ships both; installing them costs most of the job.
-        run: |
-          if ! command -v clang > /dev/null || ! command -v ld.lld > /dev/null; then
-            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
-          fi
-          clang --version | head -1
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld
 
       - name: Install Blood
         run: |
