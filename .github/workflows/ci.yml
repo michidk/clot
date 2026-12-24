@@ -42,7 +42,9 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Fetch dependencies
-        run: blood --frozen pkg fetch
+        run: |
+          blood pkg fetch
+          git diff --exit-code package.lock
 
       - name: Test
         run: blood test
@@ -63,7 +65,9 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Fetch dependencies
-        run: blood --frozen pkg fetch
+        run: |
+          blood pkg fetch
+          git diff --exit-code package.lock
 
       - name: Run blood check
         run: blood check
