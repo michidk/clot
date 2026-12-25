@@ -3,6 +3,8 @@
 /// dynamic completions, man pages and markdown for a `@derive(cli.Command)` type.
 Package {
     name: "clot"
+    version: "0.3.0"
+    toolchain: "0.0.19"
     caps: [.Env, .Fs, .Process, .Stdio, .Tty]
     deps: [Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }]
 }

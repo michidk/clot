@@ -2,6 +2,7 @@
 /// Add clot before building: `blood pkg add github:michidk/clot@<tag> --caps Env,Fs,Process,Stdio,Tty`.
 Package {
     name: "deploy"
+    version: "0.3.0"
     entry: "deploy.main"
     grants: [Grant { via: ["clot", "config"], caps: [.Env, .Fs] }]
 }

@@ -196,6 +196,19 @@ For Nushell, save `COMPLETE=nu deploy` to a file and `source` it from `config.nu
 - `clot.read_input(op)` / `clot.write_output(op, bytes)`: the file a `cli.RawOperand` names, or stdin/stdout for `-`.
 - `clot.Verbosity`: `-v`/`-q` counts to flatten into any command; `level()` is their difference.
 
+### External subcommand trust
+
+`external_subcommands` is off by default. Enabling it intentionally grants process execution: clot finds
+`<name>-<word>` on `PATH` and runs it with the remaining arguments as separate OS byte strings, without a shell.
+The subcommand word must contain only ASCII letters, digits, `-` or `_`, and cannot start with `-`; path traversal,
+whitespace and shell metacharacters are refused before lookup. The program name comes from the application's
+trusted configuration or executable name, not a config-file value.
+
+Plugins inherit the invoking user's access and environment. Blood's capability grants do not sandbox a child.
+Only enable this for applications that intentionally support trusted local plugins, keep `PATH` under your
+control, and validate plugin-specific inputs in the plugin. Never use an untrusted request to choose which
+plugin to run; leave this option disabled for such inputs. `clot.parse*` never starts a plugin.
+
 Tests swap the environment and filesystem as services:
 
 ```blood

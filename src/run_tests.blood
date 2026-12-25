@@ -1,0 +1,8 @@
+namespace clot
+
+test "external subcommands accept only a literal plugin name" {
+    for word in ["sync", "sync-remote", "sync_remote", "Sync2"] { assert plugin_name(word) }
+    for word in ["", "-sync", "../sync", "a/b", "a\\b", "sync remote", "sync;id", "$$(id)", "sync\nremote"] {
+        assert !plugin_name(word)
+    }
+}
