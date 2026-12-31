@@ -10,6 +10,7 @@
 [![Tag](https://img.shields.io/github/v/tag/michidk/clot?label=version&color=dc1f3a)](https://github.com/michidk/clot/tags)
 [![Blood](https://img.shields.io/badge/Blood-0.0.19-dc1f3a)](https://github.com/anomalyco/blood/releases/tag/v0.0.19)
 [![License](https://img.shields.io/github/license/michidk/clot?color=dc1f3a)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/michidk/clot.svg)](https://bloodpkg.org/pkg/michidk/clot/)
 
 </div>
 
